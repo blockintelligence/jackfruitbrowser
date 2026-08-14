@@ -30,6 +30,13 @@ export interface ConnectionState {
   installWindows: string
 }
 
+export interface HistoryItem {
+  id: string
+  title: string
+  updatedAt: number
+  preview?: string
+}
+
 export interface CompanionProps {
   messages: ChatMessage[]
   mode: CompanionMode
@@ -52,6 +59,8 @@ export interface CompanionProps {
     openaiModel: string
     acpBinary: string
   }
+  history: HistoryItem[]
+  conversationId?: string
   pageUrl: string
   pageTitle: string
   onSend: (text: string) => void
@@ -64,4 +73,7 @@ export interface CompanionProps {
   onConnect: () => void
   onSaveSettings: (settings: CompanionProps['settings']) => void
   onCopyMcp: () => void
+  onNewChat: () => void
+  onOpenChat: (id: string) => void
+  onDeleteChat: (id: string) => void
 }

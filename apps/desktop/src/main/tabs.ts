@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { session, WebContentsView, type Session, type WebContents } from 'electron'
 import type { TabInfo } from '@jackfruit/actuator'
 import type { Rectangle } from './layout.js'
+import { preloadPath } from './preload-path.js'
 
 export const MAX_LIVE_TABS = 8
 export const DISCARD_AFTER_MS = 5 * 60 * 1000
@@ -23,13 +24,16 @@ export interface TabRecord {
   title: string
   favicon?: string
   lastActive: number
+  agentGroup?: string
 }
 
 export class TabManager extends EventEmitter {
   private tabs: TabRecord[] = []
   activeId: string | null = null
+  agentSessionId = randomUUID()
   private pageBounds: Rectangle = { x: 0, y: 92, width: 800, height: 600 }
   private discardTimer: ReturnType<typeof setInterval> | null = null
+  private zoomFactor = 1
 
   constructor(
     private readonly browsingSession: Session,
@@ -70,15 +74,34 @@ export class TabManager extends EventEmitter {
     this.applyBounds()
   }
 
-  create(url?: string): TabInfo {
+  setZoomFactor(factor: number): void {
+    this.zoomFactor = Math.min(3, Math.max(0.5, factor))
+    for (const tab of this.tabs) {
+      if (tab.view && !tab.view.webContents.isDestroyed()) {
+        tab.view.webContents.setZoomFactor(this.zoomFactor)
+      }
+    }
+  }
+
+  getZoomFactor(): number {
+    return this.zoomFactor
+  }
+
+  newAgentSession(): string {
+    this.agentSessionId = randomUUID()
+    return this.agentSessionId
+  }
+
+  create(url?: string, opts?: { agentGroup?: string; title?: string }): TabInfo {
     const id = randomUUID()
     const target = url?.trim() ? this.normalizeUrl(url) : rendererFile('newtab.html')
     const tab: TabRecord = {
       id,
       view: null,
       url: target,
-      title: 'New tab',
-      lastActive: Date.now()
+      title: opts?.title || (target.includes('settings.html') ? 'Settings' : 'New tab'),
+      lastActive: Date.now(),
+      agentGroup: opts?.agentGroup
     }
     this.tabs.push(tab)
     this.materialize(tab, target)
@@ -86,6 +109,36 @@ export class TabManager extends EventEmitter {
     this.evictLive()
     this.emit('updated')
     return this.toInfo(tab)
+  }
+
+  /** Prefer navigating a blank/new-tab instead of spawning another live view. */
+  openPreferActive(url: string, opts?: { agent?: boolean }): TabInfo {
+    const target = this.normalizeUrl(url)
+    const active = this.getActive()
+    const group = opts?.agent ? this.agentSessionId : undefined
+    if (active && this.isReusable(active.url)) {
+      if (group) active.agentGroup = group
+      active.url = target
+      if (!active.view) this.materialize(active, target)
+      else void active.view.webContents.loadURL(target)
+      this.emit('updated')
+      return this.toInfo(active)
+    }
+    return this.create(target, { agentGroup: group })
+  }
+
+  openSettings(): TabInfo {
+    const existing = this.tabs.find((t) => t.url.includes('settings.html'))
+    if (existing) {
+      this.select(existing.id)
+      return this.toInfo(existing)
+    }
+    return this.create(rendererFile('settings.html'), { title: 'Settings' })
+  }
+
+  closeAgentTabs(group = this.agentSessionId): void {
+    const ids = this.tabs.filter((t) => t.agentGroup === group).map((t) => t.id)
+    for (const id of ids) this.close(id)
   }
 
   select(id: string): void {
@@ -160,17 +213,23 @@ export class TabManager extends EventEmitter {
     return `https://${trimmed}`
   }
 
+  private isReusable(url: string): boolean {
+    return !url || url.includes('newtab.html') || url === 'about:blank'
+  }
+
   private materialize(tab: TabRecord, url: string): void {
+    const localApp = url.includes('settings.html') || url.includes('newtab.html')
     const view = new WebContentsView({
       webPreferences: {
         session: this.browsingSession,
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
-        backgroundThrottling: true
+        backgroundThrottling: true,
+        ...(url.includes('settings.html') ? { preload: preloadPath() } : {})
       }
     })
-    view.setBackgroundColor('#f6f1e4')
+    view.setBackgroundColor(url.includes('settings.html') ? '#14110e' : localApp ? '#f6f1e4' : '#f6f1e4')
     try {
       view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     } catch {
@@ -179,6 +238,7 @@ export class TabManager extends EventEmitter {
     this.addView(view)
     tab.view = view
     this.bind(tab, view.webContents)
+    view.webContents.setZoomFactor(this.zoomFactor)
     void view.webContents.loadURL(url)
   }
 
@@ -200,6 +260,7 @@ export class TabManager extends EventEmitter {
     const now = Date.now()
     for (const tab of this.tabs) {
       if (tab.id === this.activeId || !tab.view) continue
+      if (tab.url.includes('settings.html')) continue
       if (now - tab.lastActive > DISCARD_AFTER_MS) this.destroyView(tab)
     }
     this.evictLive()
@@ -210,7 +271,7 @@ export class TabManager extends EventEmitter {
     const live = this.tabs.filter((t) => t.view)
     if (live.length <= MAX_LIVE_TABS) return
     live
-      .filter((t) => t.id !== this.activeId)
+      .filter((t) => t.id !== this.activeId && !t.url.includes('settings.html'))
       .sort((a, b) => a.lastActive - b.lastActive)
       .slice(0, live.length - MAX_LIVE_TABS)
       .forEach((t) => this.destroyView(t))
@@ -264,7 +325,8 @@ export class TabManager extends EventEmitter {
       favicon: tab.favicon,
       active: tab.id === this.activeId,
       canGoBack: Boolean(wc?.navigationHistory?.canGoBack()),
-      canGoForward: Boolean(wc?.navigationHistory?.canGoForward())
+      canGoForward: Boolean(wc?.navigationHistory?.canGoForward()),
+      agentGroup: tab.agentGroup
     }
   }
 }

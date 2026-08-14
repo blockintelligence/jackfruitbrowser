@@ -11,7 +11,9 @@ const api = {
     navigate: (url: string) => ipcRenderer.invoke('tabs:navigate', url),
     back: () => ipcRenderer.invoke('tabs:back'),
     forward: () => ipcRenderer.invoke('tabs:forward'),
-    reload: () => ipcRenderer.invoke('tabs:reload')
+    reload: () => ipcRenderer.invoke('tabs:reload'),
+    closeAgent: () => ipcRenderer.invoke('tabs:closeAgent'),
+    openSettings: () => ipcRenderer.invoke('tabs:openSettings')
   },
   layout: {
     toggleCompanion: () => ipcRenderer.invoke('layout:toggleCompanion'),
@@ -23,7 +25,23 @@ const api = {
     send: (text: string) => ipcRenderer.invoke('companion:send', text),
     cancel: () => ipcRenderer.invoke('companion:cancel'),
     setMode: (mode: CompanionMode) => ipcRenderer.invoke('companion:setMode', mode),
-    skill: (id: string) => ipcRenderer.invoke('companion:skill', id)
+    skill: (id: string) => ipcRenderer.invoke('companion:skill', id),
+    newChat: () => ipcRenderer.invoke('companion:newChat'),
+    openChat: (id: string) => ipcRenderer.invoke('companion:openChat', id)
+  },
+  history: {
+    list: () => ipcRenderer.invoke('history:list'),
+    open: (id: string) => ipcRenderer.invoke('history:open', id),
+    new: () => ipcRenderer.invoke('history:new'),
+    delete: (id: string) => ipcRenderer.invoke('history:delete', id),
+    clear: () => ipcRenderer.invoke('history:clear')
+  },
+  zoom: {
+    get: () => ipcRenderer.invoke('zoom:get'),
+    set: (factor: number) => ipcRenderer.invoke('zoom:set', factor),
+    in: () => ipcRenderer.invoke('zoom:in'),
+    out: () => ipcRenderer.invoke('zoom:out'),
+    reset: () => ipcRenderer.invoke('zoom:reset')
   },
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),

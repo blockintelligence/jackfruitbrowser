@@ -24,10 +24,12 @@ export interface AppSettings {
   brain: BrainSettings
   companionOpen: boolean
   shields: ShieldsSettings
+  zoomFactor: number
 }
 
 const defaults = (): AppSettings => ({
   companionOpen: false,
+  zoomFactor: 1,
   shields: { mode: 'standard', sites: {} },
   brain: {
     kind: 'cursor-acp',
@@ -48,6 +50,7 @@ export async function loadSettings(): Promise<AppSettings> {
       ...base,
       ...raw,
       companionOpen: raw.companionOpen ?? false,
+      zoomFactor: typeof raw.zoomFactor === 'number' ? raw.zoomFactor : 1,
       brain: { ...base.brain, ...raw.brain },
       shields: { ...base.shields, ...raw.shields, sites: { ...base.shields.sites, ...raw.shields?.sites } }
     }

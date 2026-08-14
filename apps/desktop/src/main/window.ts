@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { BaseWindow, WebContentsView, type Session } from 'electron'
 import { Layout, type Rectangle } from './layout'
+import { preloadPath } from './preload-path'
 import { rendererFile, TabManager } from './tabs'
 
 export type WindowKind = 'normal' | 'private' | 'tor'
@@ -15,12 +15,7 @@ export interface Shell {
   session: Session
 }
 
-export function preloadPath(): string {
-  const mjs = join(__dirname, '../preload/index.mjs')
-  const js = join(__dirname, '../preload/index.js')
-  if (existsSync(mjs)) return mjs
-  return js
-}
+export { preloadPath }
 
 export function createShell(session: Session, kind: WindowKind = 'normal'): Shell {
   const privateTint = kind === 'tor' ? '#1a1424' : kind === 'private' ? '#16141f' : '#1a1612'

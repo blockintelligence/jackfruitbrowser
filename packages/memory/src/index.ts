@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 
 export interface ChatMessage {
   id: string
@@ -13,6 +14,7 @@ export interface Conversation {
   title: string
   messages: ChatMessage[]
   updatedAt: number
+  createdAt: number
 }
 
 interface Store {
@@ -34,6 +36,10 @@ export class MemoryStore {
     try {
       const raw = await readFile(this.filePath, 'utf8')
       this.store = JSON.parse(raw) as Store
+      if (!Array.isArray(this.store.conversations)) this.store.conversations = []
+      for (const c of this.store.conversations) {
+        if (!c.createdAt) c.createdAt = c.updatedAt || Date.now()
+      }
     } catch {
       this.store = { conversations: [] }
     }
@@ -47,15 +53,53 @@ export class MemoryStore {
 
   async list(): Promise<Conversation[]> {
     await this.load()
-    return this.store.conversations
+    return [...this.store.conversations].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  async get(id: string): Promise<Conversation | null> {
+    await this.load()
+    return this.store.conversations.find((c) => c.id === id) ?? null
+  }
+
+  async create(title = 'New chat'): Promise<Conversation> {
+    await this.load()
+    const now = Date.now()
+    const convo: Conversation = {
+      id: randomUUID(),
+      title,
+      messages: [],
+      createdAt: now,
+      updatedAt: now
+    }
+    this.store.conversations.unshift(convo)
+    this.store.conversations = this.store.conversations.slice(0, 50)
+    await this.save()
+    return convo
   }
 
   async upsert(convo: Conversation): Promise<void> {
     await this.load()
     const idx = this.store.conversations.findIndex((c) => c.id === convo.id)
-    if (idx >= 0) this.store.conversations[idx] = convo
-    else this.store.conversations.unshift(convo)
+    const next = {
+      ...convo,
+      createdAt: convo.createdAt || Date.now(),
+      updatedAt: Date.now()
+    }
+    if (idx >= 0) this.store.conversations[idx] = next
+    else this.store.conversations.unshift(next)
     this.store.conversations = this.store.conversations.slice(0, 50)
+    await this.save()
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.load()
+    this.store.conversations = this.store.conversations.filter((c) => c.id !== id)
+    await this.save()
+  }
+
+  async clear(): Promise<void> {
+    await this.load()
+    this.store.conversations = []
     await this.save()
   }
 }

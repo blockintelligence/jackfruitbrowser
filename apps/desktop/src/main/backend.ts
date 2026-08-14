@@ -69,7 +69,8 @@ export class ElectronBrowserBackend implements BrowserBackend {
   }
 
   async newTab(url?: string) {
-    return this.tabs.create(url)
+    if (url?.trim()) return this.tabs.openPreferActive(url, { agent: true })
+    return this.tabs.create(undefined, { agentGroup: this.tabs.agentSessionId })
   }
 
   async closeTab(id: string) {
@@ -87,6 +88,8 @@ export class ElectronBrowserBackend implements BrowserBackend {
       if (!ok) return 'Navigation rejected by user'
     }
     this.tabs.navigate(url)
+    const active = this.tabs.getActive()
+    if (active) active.agentGroup = this.tabs.agentSessionId
     await this.driver().waitForLoad()
     return `Navigated to ${this.driver().getURL()}`
   }

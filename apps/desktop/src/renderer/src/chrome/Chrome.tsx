@@ -12,6 +12,7 @@ interface Tab {
   active: boolean
   canGoBack: boolean
   canGoForward: boolean
+  agentGroup?: string
 }
 
 type WindowKind = 'normal' | 'private' | 'tor'
@@ -26,6 +27,7 @@ export function Chrome() {
   const [busy, setBusy] = useState(false)
   const [streaming, setStreaming] = useState(false)
   const [asking, setAsking] = useState(false)
+  const [zoomFactor, setZoomFactor] = useState(1)
   const [shields, setShields] = useState<ShieldsView>({
     mode: 'standard',
     enabled: true,
@@ -34,10 +36,12 @@ export function Chrome() {
   })
   const inputRef = useRef<HTMLInputElement>(null)
   const active = tabs.find((t) => t.active)
+  const jackTabs = tabs.filter((t) => t.agentGroup)
 
   useEffect(() => {
     void window.jackfruit.tabs.list().then(setTabs)
     void window.jackfruit.shields.get().then((v) => setShields(v as ShieldsView))
+    void window.jackfruit.zoom.get().then((z) => typeof z === 'number' && setZoomFactor(z))
     return window.jackfruit.on('tabs:updated', (list) => setTabs(list as Tab[]))
   }, [])
 
@@ -50,6 +54,9 @@ export function Chrome() {
     const offShields = window.jackfruit.on('shields:stats', (stats) => {
       setShields((s) => ({ ...s, stats: stats as ShieldsView['stats'] }))
     })
+    const offZoom = window.jackfruit.on('zoom:updated', (z) => {
+      if (typeof z === 'number') setZoomFactor(z)
+    })
     const offState = window.jackfruit.on('companion:state', (payload) => {
       const p = payload as {
         busy?: boolean
@@ -57,16 +64,19 @@ export function Chrome() {
         companionOpen?: boolean
         windowKind?: WindowKind
         shields?: Partial<ShieldsView>
+        zoomFactor?: number
       }
       setBusy(Boolean(p.busy))
       setStreaming(Boolean(p.messages?.at(-1)?.streaming))
       if (typeof p.companionOpen === 'boolean') setCompanionOpen(p.companionOpen)
       if (p.windowKind) setKind(p.windowKind)
       if (p.shields) setShields((s) => ({ ...s, ...p.shields }))
+      if (typeof p.zoomFactor === 'number') setZoomFactor(p.zoomFactor)
     })
     return () => {
       offLayout()
       offShields()
+      offZoom()
       offState()
     }
   }, [])
@@ -141,33 +151,48 @@ export function Chrome() {
           className="flex min-w-0 flex-1 items-end gap-1 overflow-hidden pb-0"
           style={{ WebkitAppRegion: 'no-drag' } as never}
         >
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => window.jackfruit.tabs.select(tab.id)}
-              className={`group mb-0 flex max-w-[200px] min-w-[96px] items-center gap-2 rounded-t-2xl px-3 py-1.5 text-left text-[12px] ${
-                tab.active ? 'bg-[var(--bark-2)] text-[var(--text)]' : 'text-[var(--muted)] hover:bg-[var(--bark-2)]/50'
-              }`}
-            >
-              {tab.favicon ? (
-                <img src={tab.favicon} alt="" className="h-3.5 w-3.5 rounded-sm" />
-              ) : (
-                <span className="h-3.5 w-3.5 rounded-sm bg-[var(--flesh)]/70" />
-              )}
-              <span className="truncate">{tab.title || 'New tab'}</span>
-              <span
-                role="button"
-                className="ml-auto hidden rounded-full px-1 text-[11px] group-hover:inline hover:bg-black/30"
-                onClick={(ev) => {
-                  ev.stopPropagation()
-                  void window.jackfruit.tabs.close(tab.id)
-                }}
+          {tabs.map((tab) => {
+            const isJack = Boolean(tab.agentGroup)
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => window.jackfruit.tabs.select(tab.id)}
+                title={isJack ? 'Opened by Jack' : tab.title}
+                className={`group mb-0 flex max-w-[200px] min-w-[96px] items-center gap-2 rounded-t-2xl px-3 py-1.5 text-left text-[12px] ${
+                  tab.active
+                    ? isJack
+                      ? 'bg-[var(--flesh)]/20 text-[var(--text)] ring-1 ring-[var(--flesh)]/40'
+                      : 'bg-[var(--bark-2)] text-[var(--text)]'
+                    : isJack
+                      ? 'text-[var(--flesh)] hover:bg-[var(--flesh)]/10'
+                      : 'text-[var(--muted)] hover:bg-[var(--bark-2)]/50'
+                }`}
               >
-                ×
-              </span>
-            </button>
-          ))}
+                {tab.favicon ? (
+                  <img src={tab.favicon} alt="" className="h-3.5 w-3.5 rounded-sm" />
+                ) : (
+                  <span
+                    className={`h-3.5 w-3.5 rounded-sm ${isJack ? 'bg-[var(--flesh)]' : 'bg-[var(--flesh)]/70'}`}
+                  />
+                )}
+                <span className="truncate">
+                  {isJack ? '✦ ' : ''}
+                  {tab.title || 'New tab'}
+                </span>
+                <span
+                  role="button"
+                  className="ml-auto hidden rounded-full px-1 text-[11px] group-hover:inline hover:bg-black/30"
+                  onClick={(ev) => {
+                    ev.stopPropagation()
+                    void window.jackfruit.tabs.close(tab.id)
+                  }}
+                >
+                  ×
+                </span>
+              </button>
+            )
+          })}
           <button
             type="button"
             onClick={() => window.jackfruit.tabs.create()}
@@ -175,6 +200,16 @@ export function Chrome() {
           >
             +
           </button>
+          {jackTabs.length > 0 ? (
+            <button
+              type="button"
+              title="Close tabs Jack opened"
+              onClick={() => void window.jackfruit.tabs.closeAgent()}
+              className="mb-1 rounded-full px-2 py-1 text-[10px] font-medium text-[var(--muted)] hover:bg-[var(--bark-2)] hover:text-[var(--text)]"
+            >
+              Close Jack’s
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -200,7 +235,7 @@ export function Chrome() {
               onKeyDown={onOmniboxKey}
               onFocus={() => {
                 setOmniboxFocused(true)
-                setDraft(active?.url?.includes('newtab.html') ? '' : active?.url || '')
+                setDraft(active?.url?.includes('newtab.html') || active?.url?.includes('settings.html') ? '' : active?.url || '')
               }}
               onBlur={() => setOmniboxFocused(false)}
               spellCheck={false}
@@ -220,6 +255,18 @@ export function Chrome() {
         >
           <span aria-hidden>🌿</span>
           <span className="tabular-nums">{shields.stats.blocked}</span>
+        </button>
+        <button
+          type="button"
+          aria-label="Settings"
+          title={`Settings · Zoom ${Math.round(zoomFactor * 100)}%`}
+          onClick={() => {
+            setShieldsOpen(false)
+            void window.jackfruit.tabs.openSettings()
+          }}
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bark)] text-[15px] text-[var(--text)] hover:text-[var(--flesh)]"
+        >
+          ⚙
         </button>
         {!companionOpen ? mascot : null}
         <ShieldsPopover
@@ -269,7 +316,7 @@ function IconButton({
 }
 
 function prettyUrl(url: string): string {
-  if (!url || url.includes('newtab.html')) return ''
+  if (!url || url.includes('newtab.html') || url.includes('settings.html')) return ''
   try {
     const u = new URL(url)
     return u.host + (u.pathname === '/' ? '' : u.pathname)
@@ -279,7 +326,7 @@ function prettyUrl(url: string): string {
 }
 
 function isSecure(url: string): boolean {
-  if (!url || url.includes('newtab.html')) return true
+  if (!url || url.includes('newtab.html') || url.includes('settings.html')) return true
   try {
     return new URL(url).protocol === 'https:'
   } catch {

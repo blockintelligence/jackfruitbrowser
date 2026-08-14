@@ -54,7 +54,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           chrome: resolve(__dirname, 'src/renderer/chrome.html'),
-          newtab: resolve(__dirname, 'src/renderer/newtab.html')
+          newtab: resolve(__dirname, 'src/renderer/newtab.html'),
+          settings: resolve(__dirname, 'src/renderer/settings.html')
         }
       }
     }

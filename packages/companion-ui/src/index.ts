@@ -3,11 +3,13 @@ export { ChatTranscript } from './Chat'
 export { Composer } from './Composer'
 export { SettingsPanel } from './Settings'
 export { Approvals } from './Approvals'
+export { HistoryList } from './History'
 export type {
   CompanionProps,
   CompanionMode,
   ChatMessage,
   ApprovalCard,
   ConnectionState,
-  JackMood
+  JackMood,
+  HistoryItem
 } from './types'

@@ -5,6 +5,7 @@ import {
   type ChatMessage,
   type CompanionMode,
   type ConnectionState,
+  type HistoryItem,
   type JackMood
 } from '@jackfruit/companion-ui'
 
@@ -13,6 +14,8 @@ interface CompanionState {
   mode: CompanionMode
   busy: boolean
   statusChip?: string
+  conversationId?: string
+  history?: HistoryItem[]
   page: { url: string; title: string } | null
   settings: {
     kind: 'cursor-acp' | 'openai-compatible'
@@ -45,7 +48,6 @@ export function JackDrawer({
   const [plan, setPlan] = useState<{ requestId: number; name?: string; overview?: string; plan: string } | null>(null)
 
   useEffect(() => {
-    void window.jackfruit.companion.refresh()
     const offState = window.jackfruit.on('companion:state', (payload) => setState(payload as CompanionState))
     const offAppr = window.jackfruit.on('approvals:request', (payload) => {
       setApprovals((prev) => [...prev, payload as ApprovalCard])
@@ -70,6 +72,7 @@ export function JackDrawer({
         }
       ])
     })
+    void window.jackfruit.companion.refresh()
     return () => {
       offState()
       offAppr()
@@ -121,6 +124,8 @@ export function JackDrawer({
         askQuestions={askQuestions}
         plan={plan}
         settings={settings}
+        history={state?.history ?? []}
+        conversationId={state?.conversationId}
         pageUrl={state?.page?.url ?? ''}
         pageTitle={state?.page?.title ?? ''}
         onSend={(text) => void window.jackfruit.companion.send(text)}
@@ -151,6 +156,9 @@ export function JackDrawer({
             if (typeof cfg === 'string') void navigator.clipboard.writeText(cfg)
           })
         }}
+        onNewChat={() => void window.jackfruit.companion.newChat()}
+        onOpenChat={(id) => void window.jackfruit.companion.openChat(id)}
+        onDeleteChat={(id) => void window.jackfruit.history.delete(id)}
       />
     </aside>
   )

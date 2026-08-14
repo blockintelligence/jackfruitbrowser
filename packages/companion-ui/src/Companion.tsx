@@ -2,11 +2,12 @@ import { useState, type ReactNode } from 'react'
 import { Approvals } from './Approvals'
 import { ChatTranscript } from './Chat'
 import { Composer } from './Composer'
+import { HistoryList } from './History'
 import { SettingsPanel } from './Settings'
 import type { CompanionProps } from './types'
 
 export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
-  const [tab, setTab] = useState<'chat' | 'settings'>('chat')
+  const [tab, setTab] = useState<'chat' | 'history' | 'settings'>('chat')
   const ready = props.connection.connected || props.connection.loggedIn
 
   return (
@@ -21,24 +22,24 @@ export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
           </div>
         </div>
         <div className="flex rounded-full bg-[var(--bark-2)] p-[3px] ring-1 ring-[var(--line)]">
-          <button
-            type="button"
-            onClick={() => setTab('chat')}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-              tab === 'chat' ? 'bg-[var(--bark-3)] text-[var(--text)]' : 'text-[var(--muted)] hover:text-[var(--text)]'
-            }`}
-          >
-            Chat
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-              tab === 'settings' ? 'bg-[var(--bark-3)] text-[var(--text)]' : 'text-[var(--muted)] hover:text-[var(--text)]'
-            }`}
-          >
-            Connect
-          </button>
+          {(
+            [
+              ['chat', 'Chat'],
+              ['history', 'History'],
+              ['settings', 'Connect']
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                tab === id ? 'bg-[var(--bark-3)] text-[var(--text)]' : 'text-[var(--muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       </header>
 
@@ -50,8 +51,38 @@ export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
           onSaveSettings={props.onSaveSettings}
           onCopyMcp={props.onCopyMcp}
         />
+      ) : tab === 'history' ? (
+        <HistoryList
+          items={props.history}
+          activeId={props.conversationId}
+          onOpen={(id) => {
+            props.onOpenChat(id)
+            setTab('chat')
+          }}
+          onNew={() => {
+            props.onNewChat()
+            setTab('chat')
+          }}
+          onDelete={props.onDeleteChat}
+        />
       ) : (
         <>
+          <div className="flex items-center justify-between border-b border-[var(--line)] px-3 py-1.5">
+            <button
+              type="button"
+              onClick={() => setTab('history')}
+              className="text-[11px] text-[var(--muted)] hover:text-[var(--text)]"
+            >
+              Past chats
+            </button>
+            <button
+              type="button"
+              onClick={props.onNewChat}
+              className="rounded-full bg-[var(--bark-3)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)] ring-1 ring-[var(--line)]"
+            >
+              New chat
+            </button>
+          </div>
           <ChatTranscript
             messages={props.messages}
             statusChip={props.statusChip}

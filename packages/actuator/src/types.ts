@@ -6,6 +6,7 @@ export interface TabInfo {
   active: boolean
   canGoBack: boolean
   canGoForward: boolean
+  agentGroup?: string
 }
 
 export interface SnapshotNode {

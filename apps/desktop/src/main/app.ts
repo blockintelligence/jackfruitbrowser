@@ -33,6 +33,13 @@ function broadcast(shell: Shell, channel: string, payload: unknown): void {
   if (!shell.chrome.webContents.isDestroyed()) {
     shell.chrome.webContents.send(channel, payload)
   }
+  for (const tab of shell.tabs.list()) {
+    if (!tab.url.includes('settings.html')) continue
+    const rec = shell.tabs.get(tab.id)
+    if (rec?.view && !rec.view.webContents.isDestroyed()) {
+      rec.view.webContents.send(channel, payload)
+    }
+  }
 }
 
 function humanStatus(event: AcpEvent): string | null {
@@ -122,6 +129,7 @@ export async function boot(): Promise<void> {
     let busy = false
     let mode: 'ask' | 'plan' | 'agent' = 'ask'
     let statusChip = ''
+    let conversationId = ''
     const messages: Array<{
       id: string
       role: 'user' | 'assistant' | 'system' | 'tool'
@@ -129,20 +137,68 @@ export async function boot(): Promise<void> {
       streaming?: boolean
     }> = []
 
+    const persistChat = async (): Promise<void> => {
+      if (!conversationId || !messages.length) return
+      const existing = await memory.get(conversationId)
+      const title = (messages.find((m) => m.role === 'user')?.content || existing?.title || 'New chat').slice(0, 80)
+      await memory.upsert({
+        id: conversationId,
+        title,
+        createdAt: existing?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+        messages: messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          createdAt: Date.now()
+        }))
+      })
+    }
+
+    const loadConversation = async (id: string): Promise<void> => {
+      const convo = await memory.get(id)
+      messages.splice(0, messages.length)
+      if (convo) {
+        conversationId = convo.id
+        for (const m of convo.messages) {
+          messages.push({ id: m.id, role: m.role, content: m.content })
+        }
+      }
+      await pushState()
+    }
+
+    const startNewChat = async (): Promise<void> => {
+      await persistChat()
+      const convo = await memory.create('New chat')
+      conversationId = convo.id
+      messages.splice(0, messages.length)
+      shell.tabs.newAgentSession()
+      await pushState()
+    }
+
     const pushState = async (): Promise<void> => {
       const binary = await findCursorAgent(settings.brain.acpBinary || undefined)
       const status = await getAgentStatus(binary)
       const install = installInstructions()
       const page = shell.tabs.list().find((t) => t.active) ?? null
+      const history = await memory.list()
       broadcast(shell, 'companion:state', {
         messages,
         mode,
         busy,
         statusChip,
+        conversationId,
+        history: history.map((h) => ({
+          id: h.id,
+          title: h.title,
+          updatedAt: h.updatedAt,
+          preview: h.messages.find((m) => m.role === 'user')?.content?.slice(0, 100) || ''
+        })),
         page,
         tabs: shell.tabs.list(),
         companionOpen: shell.layout.companionOpen,
         settings: settings.brain,
+        zoomFactor: settings.zoomFactor,
         windowKind: shell.kind,
         shields: {
           mode: settings.shields.mode,
@@ -169,6 +225,7 @@ export async function boot(): Promise<void> {
       broadcast(shell, 'tabs:updated', shell.tabs.list())
       broadcast(shell, 'layout:updated', { companionOpen: shell.layout.companionOpen, kind: shell.kind })
       broadcast(shell, 'shields:stats', shields.getStats())
+      broadcast(shell, 'zoom:updated', settings.zoomFactor)
     }
 
     const attachBrain = (provider: BrainProvider): void => {
@@ -190,17 +247,7 @@ export async function boot(): Promise<void> {
           busy = false
           statusChip = ''
           shell.tabs.detachDebugger()
-          void memory.upsert({
-            id: 'current',
-            title: (messages.find((m) => m.role === 'user')?.content || 'Chat').slice(0, 80),
-            messages: messages.map((m) => ({
-              id: m.id,
-              role: m.role,
-              content: m.content,
-              createdAt: Date.now()
-            })),
-            updatedAt: Date.now()
-          })
+          void persistChat()
         } else if (event.type === 'permission') {
           broadcast(shell, 'acp:permission', event)
         } else if (event.type === 'ask_question') {
@@ -269,6 +316,12 @@ export async function boot(): Promise<void> {
     ;(shell as Shell & { _ctx: object })._ctx = {
       pushState,
       connectBrain,
+      persistChat,
+      loadConversation,
+      startNewChat,
+      get conversationId() {
+        return conversationId
+      },
       get brain() {
         return brain
       },
@@ -298,7 +351,11 @@ export async function boot(): Promise<void> {
       }
     }
 
+    shell.tabs.setZoomFactor(settings.zoomFactor)
     shell.tabs.create()
+    const existing = await memory.list()
+    if (existing[0]) await loadConversation(existing[0].id)
+    else await startNewChat()
     await pushState()
     return shell
   }
@@ -306,6 +363,10 @@ export async function boot(): Promise<void> {
   type Ctx = {
     pushState: () => Promise<void>
     connectBrain: () => Promise<void>
+    persistChat: () => Promise<void>
+    loadConversation: (id: string) => Promise<void>
+    startNewChat: () => Promise<void>
+    conversationId: string
     brain: BrainProvider | null
     setBrain: (b: BrainProvider | null) => void
     busy: boolean
@@ -321,6 +382,14 @@ export async function boot(): Promise<void> {
 
   const ctx = (): Ctx => (focused() as Shell & { _ctx: Ctx })._ctx
 
+  const applyZoom = async (next: number): Promise<number> => {
+    settings.zoomFactor = Math.min(3, Math.max(0.5, Math.round(next * 100) / 100))
+    focused().tabs.setZoomFactor(settings.zoomFactor)
+    await saveSettings(settings)
+    broadcast(focused(), 'zoom:updated', settings.zoomFactor)
+    return settings.zoomFactor
+  }
+
   ipcMain.handle('tabs:list', () => focused().tabs.list())
   ipcMain.handle('tabs:create', (_e, url?: string) => focused().tabs.create(url))
   ipcMain.handle('tabs:close', (_e, id: string) => focused().tabs.close(id))
@@ -329,6 +398,41 @@ export async function boot(): Promise<void> {
   ipcMain.handle('tabs:back', () => focused().tabs.back())
   ipcMain.handle('tabs:forward', () => focused().tabs.forward())
   ipcMain.handle('tabs:reload', () => focused().tabs.reload())
+  ipcMain.handle('tabs:closeAgent', () => {
+    focused().tabs.closeAgentTabs()
+    return focused().tabs.list()
+  })
+  ipcMain.handle('tabs:openSettings', () => focused().tabs.openSettings())
+
+  ipcMain.handle('history:list', () => memory.list())
+  ipcMain.handle('history:open', async (_e, id: string) => {
+    await ctx().loadConversation(id)
+    focused().layout.setOpen(true)
+    return true
+  })
+  ipcMain.handle('history:new', async () => {
+    await ctx().startNewChat()
+    focused().layout.setOpen(true)
+    return true
+  })
+  ipcMain.handle('history:delete', async (_e, id: string) => {
+    await memory.remove(id)
+    const c = ctx()
+    if (c.conversationId === id) await c.startNewChat()
+    else await c.pushState()
+    return true
+  })
+  ipcMain.handle('history:clear', async () => {
+    await memory.clear()
+    await ctx().startNewChat()
+    return true
+  })
+
+  ipcMain.handle('zoom:get', () => settings.zoomFactor)
+  ipcMain.handle('zoom:set', (_e, factor: number) => applyZoom(factor))
+  ipcMain.handle('zoom:in', () => applyZoom(settings.zoomFactor + 0.1))
+  ipcMain.handle('zoom:out', () => applyZoom(settings.zoomFactor - 0.1))
+  ipcMain.handle('zoom:reset', () => applyZoom(1))
 
   ipcMain.handle('layout:toggleCompanion', async () => {
     const shell = focused()
@@ -371,6 +475,7 @@ export async function boot(): Promise<void> {
   ipcMain.handle('companion:send', async (_e, text: string) => {
     if (!text.trim()) return
     const c = ctx()
+    if (!c.conversationId) await c.startNewChat()
     if (!c.brain) await c.connectBrain()
     c.messages.push({ id: randomId(), role: 'user', content: text })
     c.setBusy(true)
@@ -393,6 +498,7 @@ export async function boot(): Promise<void> {
     }
     const text = prompts[skill] || skill
     const c = ctx()
+    if (!c.conversationId) await c.startNewChat()
     if (!c.brain) await c.connectBrain()
     c.messages.push({ id: randomId(), role: 'user', content: text })
     c.setBusy(true)
@@ -410,6 +516,8 @@ export async function boot(): Promise<void> {
       pageContext
     })
   })
+  ipcMain.handle('companion:newChat', () => ctx().startNewChat())
+  ipcMain.handle('companion:openChat', (_e, id: string) => ctx().loadConversation(id))
 
   ipcMain.handle('approvals:resolve', (_e, id: string, allow: boolean) => ctx().approvals.resolve(id, allow))
   ipcMain.handle('mcp:config', async () => {
@@ -494,6 +602,16 @@ export async function boot(): Promise<void> {
             click: () => focused()?.tabs.create()
           },
           {
+            label: 'New Chat',
+            accelerator: 'CmdOrCtrl+N',
+            click: () => void ctx().startNewChat()
+          },
+          {
+            label: 'Settings…',
+            accelerator: 'CmdOrCtrl+,',
+            click: () => focused()?.tabs.openSettings()
+          },
+          {
             label: 'New Private Window',
             accelerator: 'CmdOrCtrl+Shift+N',
             click: () => void openWindow('private')
@@ -510,6 +628,10 @@ export async function boot(): Promise<void> {
               const t = focused()?.tabs.list().find((x) => x.active)
               if (t) focused().tabs.close(t.id)
             }
+          },
+          {
+            label: 'Close Jack Tabs',
+            click: () => focused()?.tabs.closeAgentTabs()
           }
         ]
       },
@@ -535,6 +657,23 @@ export async function boot(): Promise<void> {
               void ctx().pushState()
             }
           },
+          { type: 'separator' },
+          {
+            label: 'Zoom In',
+            accelerator: 'CmdOrCtrl+=',
+            click: () => void applyZoom(settings.zoomFactor + 0.1)
+          },
+          {
+            label: 'Zoom Out',
+            accelerator: 'CmdOrCtrl+-',
+            click: () => void applyZoom(settings.zoomFactor - 0.1)
+          },
+          {
+            label: 'Actual Size',
+            accelerator: 'CmdOrCtrl+0',
+            click: () => void applyZoom(1)
+          },
+          { type: 'separator' },
           { role: 'reload' },
           { role: 'toggleDevTools' }
         ]
