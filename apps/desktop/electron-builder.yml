@@ -10,24 +10,34 @@ files:
   - package.json
 asarUnpack:
   - out/main/**/*
+extraResources:
+  - from: build/icon.png
+    to: icon.png
+  - from: resources/branding
+    to: branding
 extraMetadata:
   main: out/main/index.js
 mac:
   category: public.app-category.productivity
+  icon: build/icon.icns
   target:
     - dmg
     - zip
   hardenedRuntime: true
   gatekeeperAssess: false
 win:
+  icon: build/icon.ico
   target:
     - nsis
   artifactName: ${productName}-Setup-${version}.${ext}
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
 linux:
   category: Network
+  icon: build/icons
   target:
     - AppImage
     - deb

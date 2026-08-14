@@ -1,5 +1,10 @@
 export type CompanionMode = 'ask' | 'plan' | 'agent'
 
+/** ACP content blocks for session/prompt (aligned with Agent Client Protocol). */
+export type AcpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data: string; uri?: string }
+
 export interface AcpMcpServerStdio {
   name: string
   command: string
@@ -45,4 +50,10 @@ export type AcpEvent =
 
 export interface PromptResult {
   stopReason?: string
+}
+
+export interface PromptCapabilities {
+  image?: boolean
+  audio?: boolean
+  embeddedContext?: boolean
 }

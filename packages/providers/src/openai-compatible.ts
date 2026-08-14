@@ -46,7 +46,11 @@ export class OpenAiCompatibleProvider implements BrainProvider {
         apiKey: this.settings.openaiApiKey || 'ollama',
         model,
         mode: input.mode,
-        userText: input.text,
+        userText:
+          input.text +
+          (input.attachments?.length
+            ? `\n\n[${input.attachments.length} image attachment(s) — use Cursor ACP for vision]`
+            : ''),
         pageContext: input.pageContext,
         emit: (e) => this.emit(e),
         signal: this.abort.signal

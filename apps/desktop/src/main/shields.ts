@@ -2,6 +2,7 @@ import { dialog, net, webContents, type OnBeforeRequestListenerDetails, type Ses
 import { join } from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import type { ShieldsMode, ShieldsSiteConfig, ShieldsStats } from './settings'
+import { isAuthHost, isAuthRelated, isAuthUrl } from './auth-hosts'
 
 const LISTS = [
   'https://easylist.to/easylist/easylist.txt',
@@ -75,7 +76,14 @@ export class ShieldsEngine {
   async attach(ses: Session, userData: string): Promise<void> {
     this.userData = userData
     ses.setPermissionRequestHandler(async (wc, permission, callback) => {
-      if (permission === 'clipboard-sanitized-write' || permission === 'fullscreen') {
+      // OAuth / sign-in flows need these without a modal interrupt.
+      if (
+        permission === 'clipboard-sanitized-write' ||
+        permission === 'fullscreen' ||
+        permission === 'clipboard-read' ||
+        permission === 'storage-access' ||
+        permission === 'window-management'
+      ) {
         callback(true)
         return
       }
@@ -100,7 +108,7 @@ export class ShieldsEngine {
         callback(r.response === 1)
         return
       }
-      callback(false)
+      callback(true)
     })
 
     await this.loadGhostery(userData)
@@ -110,11 +118,14 @@ export class ShieldsEngine {
       try {
         const dest = new URL(details.url)
         const ref = headers.Referer || headers.referer
-        if (ref) {
+        const authFlow = isAuthRelated(details.url, ref)
+        if (ref && !authFlow) {
           const origin = new URL(ref)
           if (origin.hostname !== dest.hostname) {
+            // Soften referrer for privacy, but never strip cookies in standard mode —
+            // LinkedIn ↔ Google OAuth needs third-party cookies to complete.
             headers.Referer = `${origin.protocol}//${origin.host}/`
-            if (details.resourceType !== 'mainFrame') {
+            if (this.aggressive && details.resourceType !== 'mainFrame' && !isAuthHost(dest.hostname)) {
               delete headers.Cookie
               delete headers.cookie
             }
@@ -128,7 +139,13 @@ export class ShieldsEngine {
 
     ses.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {
       const headers = { ...(details.responseHeaders || {}) }
-      if (details.resourceType !== 'mainFrame' && isThirdParty(details.url, details.referrer)) {
+      // Only strip third-party Set-Cookie in aggressive mode, and never for auth hosts.
+      if (
+        this.aggressive &&
+        details.resourceType !== 'mainFrame' &&
+        isThirdParty(details.url, details.referrer) &&
+        !isAuthRelated(details.url, details.referrer)
+      ) {
         for (const key of Object.keys(headers)) {
           if (key.toLowerCase() === 'set-cookie') delete headers[key]
         }
@@ -156,6 +173,11 @@ export class ShieldsEngine {
           cb({ redirectURL: u.toString() })
           return
         }
+        // Never block OAuth / SSO endpoints (EasyPrivacy often flags Google auth pixels).
+        if (isAuthUrl(details.url) || isAuthRelated(details.url, details.referrer)) {
+          cb({})
+          return
+        }
         if (this.ghosty) {
           const raw = this.fromElectron ? this.fromElectron(details) : { url: details.url, type: details.resourceType }
           const hit = this.ghosty.match(raw as never)
@@ -167,7 +189,7 @@ export class ShieldsEngine {
           }
         }
         if (this.aggressive && (details.resourceType === 'script' || details.resourceType === 'subFrame')) {
-          if (isThirdParty(details.url, details.referrer)) {
+          if (isThirdParty(details.url, details.referrer) && !isAuthRelated(details.url, details.referrer)) {
             this.bump(details.resourceType === 'script' ? 'ads' : 'trackers')
             cb({ cancel: true })
             return

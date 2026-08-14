@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { applyAppIcon } from './app-icon.js'
 import { boot } from './app.js'
 
 app.setName('Jackfruit Browser')
@@ -8,7 +9,10 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.whenReady().then(() => boot())
+  app.whenReady().then(() => {
+    applyAppIcon()
+    return boot()
+  })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

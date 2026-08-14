@@ -1,27 +1,43 @@
 import { useState, type ReactNode } from 'react'
 import { Approvals } from './Approvals'
+import { AskQuestionsCard } from './AskQuestions'
 import { ChatTranscript } from './Chat'
 import { Composer } from './Composer'
 import { HistoryList } from './History'
 import { SettingsPanel } from './Settings'
+import { TaskProgress } from './TaskProgress'
 import type { CompanionProps } from './types'
 
 export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
   const [tab, setTab] = useState<'chat' | 'history' | 'settings'>('chat')
+  const [editDraft, setEditDraft] = useState<string | null>(null)
   const ready = props.connection.connected || props.connection.loggedIn
+  const steps = props.taskSteps ?? []
+  const queue = props.queue ?? []
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bark)] text-[var(--text)]">
-      <header className="flex items-center gap-2.5 border-b border-[var(--line)] px-3 py-3">
-        <div className="shrink-0">{props.mascot}</div>
-        <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-semibold tracking-tight">Jack</div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
-            <span className={`h-1.5 w-1.5 rounded-full ${ready ? 'bg-[#7dcf6e]' : 'bg-[#e2b344]'}`} />
-            {ready ? 'Connected' : props.connection.message}
+    <div className="flex h-full min-w-0 flex-col bg-[var(--bark)] text-[var(--text)]">
+      <header className="shrink-0 border-b border-[var(--line)] px-3 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="shrink-0">{props.mascot}</div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-semibold tracking-tight">Jack</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--muted)]">
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ready ? 'bg-[#7dcf6e]' : 'bg-[#e2b344]'}`} />
+              <span className="truncate">{ready ? 'Connected' : props.connection.message}</span>
+            </div>
           </div>
+          {tab === 'chat' ? (
+            <button
+              type="button"
+              onClick={props.onNewChat}
+              className="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] ring-1 ring-[var(--line)] hover:text-[var(--text)]"
+            >
+              New
+            </button>
+          ) : null}
         </div>
-        <div className="flex rounded-full bg-[var(--bark-2)] p-[3px] ring-1 ring-[var(--line)]">
+        <div className="mt-2.5 flex w-full rounded-full bg-[var(--bark-2)] p-[3px] ring-1 ring-[var(--line)]">
           {(
             [
               ['chat', 'Chat'],
@@ -33,7 +49,7 @@ export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
               key={id}
               type="button"
               onClick={() => setTab(id)}
-              className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+              className={`min-w-0 flex-1 rounded-full px-2 py-1.5 text-[11px] font-medium ${
                 tab === id ? 'bg-[var(--bark-3)] text-[var(--text)]' : 'text-[var(--muted)] hover:text-[var(--text)]'
               }`}
             >
@@ -44,13 +60,15 @@ export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
       </header>
 
       {tab === 'settings' ? (
-        <SettingsPanel
-          connection={props.connection}
-          settings={props.settings}
-          onConnect={props.onConnect}
-          onSaveSettings={props.onSaveSettings}
-          onCopyMcp={props.onCopyMcp}
-        />
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <SettingsPanel
+            connection={props.connection}
+            settings={props.settings}
+            onConnect={props.onConnect}
+            onSaveSettings={props.onSaveSettings}
+            onCopyMcp={props.onCopyMcp}
+          />
+        </div>
       ) : tab === 'history' ? (
         <HistoryList
           items={props.history}
@@ -66,89 +84,81 @@ export function Companion(props: CompanionProps & { mascot?: ReactNode }) {
           onDelete={props.onDeleteChat}
         />
       ) : (
-        <>
-          <div className="flex items-center justify-between border-b border-[var(--line)] px-3 py-1.5">
-            <button
-              type="button"
-              onClick={() => setTab('history')}
-              className="text-[11px] text-[var(--muted)] hover:text-[var(--text)]"
-            >
-              Past chats
-            </button>
-            <button
-              type="button"
-              onClick={props.onNewChat}
-              className="rounded-full bg-[var(--bark-3)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)] ring-1 ring-[var(--line)]"
-            >
-              New chat
-            </button>
-          </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {(props.busy || steps.length > 0) && tab === 'chat' ? (
+            <div className="pt-2">
+              <TaskProgress steps={steps} busy={props.busy} />
+            </div>
+          ) : null}
           <ChatTranscript
             messages={props.messages}
-            statusChip={props.statusChip}
+            statusChip={steps.length ? undefined : props.statusChip}
             pageTitle={props.pageTitle}
-            onSkill={props.onSkill}
+            mode={props.mode}
+            onSkill={(id) => {
+              const skill = props.skills.find((s) => s.id === id)
+              if (skill) props.onRunSkill(skill)
+            }}
+            onOpenUrl={props.onOpenUrl}
+            onMode={props.onMode}
+            onEditUser={(content) => setEditDraft(content)}
           />
           {props.plan ? (
-            <div className="mx-3 mb-2 rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] p-3">
+            <div className="mx-3 mb-2 shrink-0 rounded-2xl border border-[var(--flesh)]/30 bg-[var(--bark-2)] p-3.5">
               <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--flesh)]">Plan</div>
-              <p className="mt-1 text-[13px] text-[var(--text)]">{props.plan.overview || props.plan.name}</p>
-              <div className="mt-2.5 flex gap-2">
+              <p className="mt-1.5 text-[14px] font-medium text-[var(--text)]">
+                {props.plan.name || 'Proposed plan'}
+              </p>
+              {props.plan.overview ? (
+                <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted)]">{props.plan.overview}</p>
+              ) : null}
+              <div className="mt-3 flex gap-2">
                 <button
                   type="button"
                   className="rounded-full bg-[var(--flesh)] px-3.5 py-1.5 text-[12px] font-semibold text-[var(--ink)]"
                   onClick={() => props.onPlan(props.plan!.requestId, true)}
                 >
-                  Accept
+                  Accept plan
                 </button>
                 <button
                   type="button"
                   className="rounded-full px-3.5 py-1.5 text-[12px] text-[var(--muted)] hover:text-[var(--text)]"
                   onClick={() => props.onPlan(props.plan!.requestId, false)}
                 >
-                  Not now
+                  Reject
                 </button>
               </div>
             </div>
           ) : null}
           {props.askQuestions ? (
-            <div className="mx-3 mb-2 rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] p-3">
-              <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--flesh)]">
-                {props.askQuestions.title || 'Jack has a question'}
-              </div>
-              {props.askQuestions.questions.map((q) => (
-                <div key={q.id} className="mt-2">
-                  <p className="text-[13px] text-[var(--text)]">{q.prompt}</p>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {q.options.map((o) => (
-                      <button
-                        key={o.id}
-                        type="button"
-                        className="rounded-full bg-[var(--bark-3)] px-2.5 py-1 text-[11px] text-[var(--text)] ring-1 ring-[var(--line)]"
-                        onClick={() =>
-                          props.onAnswerQuestion(props.askQuestions!.requestId, [
-                            { questionId: q.id, selectedOptionIds: [o.id] }
-                          ])
-                        }
-                      >
-                        {o.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
+            <AskQuestionsCard
+              requestId={props.askQuestions.requestId}
+              title={props.askQuestions.title}
+              questions={props.askQuestions.questions}
+              onAnswer={props.onAnswerQuestion}
+            />
           ) : null}
           <Approvals approvals={props.approvals} onApprove={props.onApprove} />
           <Composer
             mode={props.mode}
+            model={props.model}
             busy={props.busy}
+            skills={props.skills}
+            queue={queue}
+            draftText={editDraft}
+            onDraftConsumed={() => setEditDraft(null)}
             onSend={props.onSend}
             onCancel={props.onCancel}
             onMode={props.onMode}
-            onSkill={props.onSkill}
+            onModel={props.onModel}
+            onRunSkill={props.onRunSkill}
+            onSaveSkill={props.onSaveSkill}
+            onDeleteSkill={props.onDeleteSkill}
+            onQueueClear={props.onQueueClear}
+            onQueueRemove={props.onQueueRemove}
+            onQueueMove={props.onQueueMove}
           />
-        </>
+        </div>
       )}
     </div>
   )

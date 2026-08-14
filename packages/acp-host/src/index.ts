@@ -9,5 +9,7 @@ export type {
   AcpPermissionRequest,
   AcpAskQuestion,
   AcpPlan,
+  AcpContentBlock,
+  PromptCapabilities,
   PromptResult
 } from './types.js'

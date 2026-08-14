@@ -6,6 +6,7 @@ import { session, WebContentsView, type Session, type WebContents } from 'electr
 import type { TabInfo } from '@jackfruit/actuator'
 import type { Rectangle } from './layout.js'
 import { preloadPath } from './preload-path.js'
+import { isAuthUrl } from './auth-hosts.js'
 
 export const MAX_LIVE_TABS = 8
 export const DISCARD_AFTER_MS = 5 * 60 * 1000
@@ -307,12 +308,48 @@ export class TabManager extends EventEmitter {
     wc.on('did-start-loading', bump)
     wc.on('did-stop-loading', bump)
     wc.on('did-fail-load', bump)
-    wc.setWindowOpenHandler(({ url }) => {
-      this.create(url)
-      return { action: 'deny' }
-    })
+    this.attachWindowOpenHandler(wc)
     wc.on('destroyed', () => {
       tab.view = null
+    })
+  }
+
+  /** Allow real popups (OAuth/sign-in) so window.opener + cookies stay intact. */
+  private attachWindowOpenHandler(wc: WebContents): void {
+    wc.setWindowOpenHandler(({ url }) => {
+      // Prefer a real popup for auth; still allow other popups for sign-in UX.
+      const auth = !url || url === 'about:blank' || isAuthUrl(url)
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: auth ? 560 : 900,
+          height: auth ? 740 : 700,
+          minWidth: 380,
+          minHeight: 480,
+          autoHideMenuBar: true,
+          backgroundColor: '#ffffff',
+          title: auth ? 'Sign in' : 'Jackfruit',
+          webPreferences: {
+            session: this.browsingSession,
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false
+          }
+        }
+      }
+    })
+
+    wc.on('did-create-window', (child) => {
+      try {
+        child.setMenuBarVisibility(false)
+        if (!child.webContents.isDestroyed()) {
+          child.webContents.setZoomFactor(this.zoomFactor)
+          this.attachWindowOpenHandler(child.webContents)
+        }
+      } catch {
+        /* ignore */
+      }
     })
   }
 

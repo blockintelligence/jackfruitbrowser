@@ -5,15 +5,26 @@ export interface BrainSettings {
   kind: 'cursor-acp' | 'openai-compatible'
   acpBinary?: string
   acpArgs?: string[]
+  /** Cursor CLI model id, or "auto" */
+  acpModel?: string
   openaiBaseUrl?: string
   openaiApiKey?: string
   openaiModel?: string
+}
+
+/** Image (or other binary) attachment for ACP session/prompt content blocks. */
+export interface BrainAttachment {
+  mimeType: string
+  /** Raw base64 payload (no data: URL prefix). */
+  data: string
+  name?: string
 }
 
 export interface BrainPrompt {
   text: string
   mode: CompanionMode
   pageContext: string
+  attachments?: BrainAttachment[]
 }
 
 export type BrainListener = (event: AcpEvent) => void

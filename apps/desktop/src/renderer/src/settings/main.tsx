@@ -357,8 +357,20 @@ function SettingsApp() {
           <section className="mx-auto max-w-xl space-y-4">
             <h1 className="text-2xl font-semibold tracking-tight">About</h1>
             <div className="rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] p-5">
-              <div className="text-[18px] font-semibold">Jackfruit Browser</div>
-              <p className="mt-2 text-[13px] leading-relaxed text-[var(--muted)]">
+              <div className="flex items-center gap-3.5">
+                <img
+                  src={new URL('../assets/jackfruit-logo.svg', import.meta.url).href}
+                  alt=""
+                  width={56}
+                  height={56}
+                  className="shrink-0"
+                />
+                <div>
+                  <div className="text-[18px] font-semibold">Jackfruit Browser</div>
+                  <div className="mt-0.5 text-[12px] text-[var(--muted)]">v0.1.0</div>
+                </div>
+              </div>
+              <p className="mt-3 text-[13px] leading-relaxed text-[var(--muted)]">
                 A private desktop browser with Jack — an agent companion powered by your Cursor subscription. Tabs sleep
                 when idle. Shields stay on by default.
               </p>

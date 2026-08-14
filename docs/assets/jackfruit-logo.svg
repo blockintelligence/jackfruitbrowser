@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Jackfruit Browser">
+  <!-- Geometric jackfruit: green spikes with inner half-shadows + golden yellow flesh. -->
+  <defs>
+    <linearGradient id="flesh" x1="40" y1="34" x2="88" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffe566"/>
+      <stop offset="45%" stop-color="#f5c842"/>
+      <stop offset="100%" stop-color="#e8a820"/>
+    </linearGradient>
+    <radialGradient id="fleshGlow" cx="48%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="#fff3a8" stop-opacity="0.55"/>
+      <stop offset="70%" stop-color="#f5c842" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="core">
+      <ellipse cx="64" cy="66" rx="28" ry="34"/>
+    </clipPath>
+  </defs>
+
+  <!-- Soft ground shadow -->
+  <ellipse cx="64" cy="118" rx="34" ry="5" fill="#1a2e12" opacity="0.18"/>
+
+  <!-- Spikes: each tip split lit / shadow halves (light from top-left) -->
+  <g id="spike-shadow">
+    <path fill="#1e4a14" d="M64.0 12.8 L64.0 29.8 L69.1 29.8 Z"/>
+    <path fill="#1e4a14" d="M80.1 16.8 L74.4 31.9 L79.2 34.0 Z"/>
+    <path fill="#1e4a14" d="M93.4 26.9 L83.6 38.2 L87.5 42.2 Z"/>
+    <path fill="#1e4a14" d="M102.9 40.4 L90.4 47.9 L92.9 53.2 Z"/>
+    <path fill="#1e4a14" d="M109.9 56.9 L94.0 59.7 L94.9 65.7 Z"/>
+    <path fill="#1e4a14" d="M110.2 75.2 L94.0 72.3 L93.1 78.3 Z"/>
+    <path fill="#1e4a14" d="M103.1 92.0 L90.4 84.1 L87.8 89.4 Z"/>
+    <path fill="#1e4a14" d="M93.1 105.0 L83.6 93.8 L79.6 97.7 Z"/>
+    <path fill="#1e4a14" d="M80.1 114.3 L74.4 100.1 L79.2 98.0 Z"/>
+    <path fill="#1e4a14" d="M64.0 118.8 L64.0 102.2 L69.1 102.2 Z"/>
+    <path fill="#1e4a14" d="M48.6 115.9 L53.6 100.1 L58.4 102.1 Z"/>
+    <path fill="#1e4a14" d="M34.5 105.7 L44.4 93.8 L48.4 97.7 Z"/>
+    <path fill="#1e4a14" d="M23.2 91.4 L37.6 84.1 L40.2 89.4 Z"/>
+    <path fill="#1e4a14" d="M18.8 75.0 L34.0 72.3 L34.9 78.3 Z"/>
+    <path fill="#1e4a14" d="M19.8 56.8 L34.0 59.7 L33.1 65.7 Z"/>
+    <path fill="#1e4a14" d="M23.8 39.5 L37.6 47.9 L35.1 53.2 Z"/>
+    <path fill="#1e4a14" d="M33.8 26.5 L44.4 38.2 L40.5 42.2 Z"/>
+    <path fill="#1e4a14" d="M48.5 18.2 L53.6 31.9 L58.4 29.9 Z"/>
+  </g>
+  <g id="spike-lit">
+    <path fill="#6bb845" d="M64.0 12.8 L64.0 29.8 L58.9 29.8 Z"/>
+    <path fill="#6bb845" d="M80.1 16.8 L74.4 31.9 L69.6 29.9 Z"/>
+    <path fill="#6bb845" d="M93.4 26.9 L83.6 38.2 L79.6 34.3 Z"/>
+    <path fill="#6bb845" d="M102.9 40.4 L90.4 47.9 L87.8 42.6 Z"/>
+    <path fill="#6bb845" d="M109.9 56.9 L94.0 59.7 L93.1 53.7 Z"/>
+    <path fill="#6bb845" d="M110.2 75.2 L94.0 72.3 L94.9 66.3 Z"/>
+    <path fill="#6bb845" d="M103.1 92.0 L90.4 84.1 L92.9 78.8 Z"/>
+    <path fill="#6bb845" d="M93.1 105.0 L83.6 93.8 L87.5 89.8 Z"/>
+    <path fill="#6bb845" d="M80.1 114.3 L74.4 100.1 L69.6 102.1 Z"/>
+    <path fill="#6bb845" d="M64.0 118.8 L64.0 102.2 L58.9 102.2 Z"/>
+    <path fill="#6bb845" d="M48.6 115.9 L53.6 100.1 L48.8 98.0 Z"/>
+    <path fill="#6bb845" d="M34.5 105.7 L44.4 93.8 L40.5 89.8 Z"/>
+    <path fill="#6bb845" d="M23.2 91.4 L37.6 84.1 L35.1 78.8 Z"/>
+    <path fill="#6bb845" d="M18.8 75.0 L34.0 72.3 L33.1 66.3 Z"/>
+    <path fill="#6bb845" d="M19.8 56.8 L34.0 59.7 L34.9 53.7 Z"/>
+    <path fill="#6bb845" d="M23.8 39.5 L37.6 47.9 L40.2 42.6 Z"/>
+    <path fill="#6bb845" d="M33.8 26.5 L44.4 38.2 L48.4 34.3 Z"/>
+    <path fill="#6bb845" d="M48.5 18.2 L53.6 31.9 L48.8 34.0 Z"/>
+  </g>
+  <!-- Crease down each spike (shadow line inside the tip) -->
+  <g id="spike-crease" stroke="#16380f" stroke-width="0.85" stroke-linecap="round" opacity="0.55" fill="none">
+    <path d="M64.0 12.8 L64.0 29.8"/>
+    <path d="M80.1 16.8 L74.4 31.9"/>
+    <path d="M93.4 26.9 L83.6 38.2"/>
+    <path d="M102.9 40.4 L90.4 47.9"/>
+    <path d="M109.9 56.9 L94.0 59.7"/>
+    <path d="M110.2 75.2 L94.0 72.3"/>
+    <path d="M103.1 92.0 L90.4 84.1"/>
+    <path d="M93.1 105.0 L83.6 93.8"/>
+    <path d="M80.1 114.3 L74.4 100.1"/>
+    <path d="M64.0 118.8 L64.0 102.2"/>
+    <path d="M48.6 115.9 L53.6 100.1"/>
+    <path d="M34.5 105.7 L44.4 93.8"/>
+    <path d="M23.2 91.4 L37.6 84.1"/>
+    <path d="M18.8 75.0 L34.0 72.3"/>
+    <path d="M19.8 56.8 L34.0 59.7"/>
+    <path d="M23.8 39.5 L37.6 47.9"/>
+    <path d="M33.8 26.5 L44.4 38.2"/>
+    <path d="M48.5 18.2 L53.6 31.9"/>
+  </g>
+
+  <!-- Inner flesh core (jackfruit yellow) -->
+  <ellipse cx="64" cy="66" rx="30" ry="36" fill="url(#flesh)"/>
+  <ellipse cx="64" cy="66" rx="30" ry="36" fill="url(#fleshGlow)"/>
+
+  <!-- Soft geometric seed accents -->
+  <g fill="#8a5a18" opacity="0.28" clip-path="url(#core)">
+    <ellipse cx="54" cy="54" rx="4" ry="5.5"/>
+    <ellipse cx="74" cy="52" rx="3.5" ry="5"/>
+    <ellipse cx="64" cy="68" rx="4.5" ry="6"/>
+    <ellipse cx="52" cy="78" rx="3.5" ry="5"/>
+    <ellipse cx="76" cy="76" rx="3.8" ry="5.2"/>
+    <ellipse cx="64" cy="88" rx="3.2" ry="4.5"/>
+  </g>
+
+  <!-- Thin golden rim -->
+  <ellipse cx="64" cy="66" rx="30" ry="36" fill="none" stroke="#ffe566" stroke-width="2" opacity="0.5"/>
+</svg>

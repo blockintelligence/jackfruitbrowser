@@ -9,7 +9,7 @@ import {
 } from '@jackfruit/acp-host'
 import { mcpConfigSnippet, startJackfruitHttpServer } from '@jackfruit/mcp-server'
 import { MemoryStore } from '@jackfruit/memory'
-import { createBrain, type BrainProvider } from '@jackfruit/providers'
+import { createBrain, type BrainAttachment, type BrainProvider } from '@jackfruit/providers'
 import { ApprovalHub, ElectronBrowserBackend } from './backend.js'
 import { attachDownloads } from './downloads.js'
 import { loadSettings, saveSettings, type AppSettings } from './settings.js'
@@ -24,6 +24,64 @@ let http:
   | Awaited<ReturnType<typeof startJackfruitHttpServer>>
   | null = null
 let httpStarting: Promise<void> | null = null
+
+type MessageAttachment = {
+  id: string
+  name?: string
+  mimeType: string
+  /** data URL for UI preview (may be omitted after send to save memory) */
+  previewUrl?: string
+}
+
+type ChatMsg = {
+  id: string
+  role: 'user' | 'assistant' | 'system' | 'tool'
+  content: string
+  streaming?: boolean
+  status?: 'queued' | 'sending' | 'sent'
+  attachments?: MessageAttachment[]
+}
+
+type QueuedPrompt = {
+  id: string
+  messageId: string
+  text: string
+  attachments: BrainAttachment[]
+  mode: 'ask' | 'plan' | 'agent'
+}
+
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
+
+function parseAttachments(
+  raw: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }> | undefined
+): { brain: BrainAttachment[]; ui: MessageAttachment[] } {
+  const brain: BrainAttachment[] = []
+  const ui: MessageAttachment[] = []
+  for (const item of raw || []) {
+    let mimeType = item.mimeType || ''
+    let data = item.data || ''
+    const name = item.name
+    if (item.dataUrl?.startsWith('data:')) {
+      const m = /^data:([^;]+);base64,(.+)$/s.exec(item.dataUrl)
+      if (m) {
+        mimeType = mimeType || m[1]
+        data = m[2]
+      }
+    }
+    if (!mimeType.startsWith('image/') || !data) continue
+    const approxBytes = Math.floor((data.length * 3) / 4)
+    if (approxBytes > MAX_ATTACHMENT_BYTES) continue
+    const id = randomId()
+    brain.push({ mimeType, data, name })
+    ui.push({
+      id,
+      name,
+      mimeType,
+      previewUrl: `data:${mimeType};base64,${data}`
+    })
+  }
+  return { brain, ui }
+}
 
 function focused(): Shell {
   return windows.find((w) => w.window.isFocused()) ?? windows[windows.length - 1]
@@ -121,7 +179,7 @@ export async function boot(): Promise<void> {
 
     const shell = createShell(ses, kind)
     shell.layout.companionOpen = false
-    shell.layout.relayout()
+    shell.layout.setCompanionWidth(settings.companionWidth)
     windows.push(shell)
 
     const { approvals, backend } = backendFor(shell)
@@ -130,12 +188,173 @@ export async function boot(): Promise<void> {
     let mode: 'ask' | 'plan' | 'agent' = 'ask'
     let statusChip = ''
     let conversationId = ''
-    const messages: Array<{
-      id: string
-      role: 'user' | 'assistant' | 'system' | 'tool'
-      content: string
-      streaming?: boolean
-    }> = []
+    let taskSteps: Array<{ id: string; label: string; status: 'active' | 'done' | 'error' }> = []
+    const messages: ChatMsg[] = []
+    const promptQueue: QueuedPrompt[] = []
+    let draining = false
+
+    const queueSnapshot = () =>
+      promptQueue.map((q, i) => ({
+        id: q.id,
+        messageId: q.messageId,
+        text: q.text.slice(0, 120),
+        attachmentCount: q.attachments.length,
+        position: i + 1
+      }))
+
+    const getPageContext = async (): Promise<string> => {
+      try {
+        const page = await backend.getPageContext()
+        return `URL: ${page.url}\nTitle: ${page.title}\n\n${page.snapshot}`
+      } catch {
+        return '(no page)'
+      }
+    }
+
+    const runPromptNow = async (item: {
+      messageId: string
+      text: string
+      attachments: BrainAttachment[]
+      mode: 'ask' | 'plan' | 'agent'
+      taskLabel?: string
+    }): Promise<void> => {
+      if (!brain) await connectBrain()
+      const msg = messages.find((m) => m.id === item.messageId)
+      if (msg) msg.status = 'sending'
+      beginTaskInner(
+        item.taskLabel ||
+          (item.mode === 'agent' ? 'Starting automation…' : item.mode === 'plan' ? 'Planning…' : 'Thinking…')
+      )
+      busy = true
+      await pushState()
+      const pageContext = await getPageContext()
+      try {
+        await brain?.prompt({
+          text: item.text,
+          mode: item.mode,
+          pageContext,
+          attachments: item.attachments.length ? item.attachments : undefined
+        })
+      } catch (err) {
+        messages.push({
+          id: randomId(),
+          role: 'system',
+          content: err instanceof Error ? err.message : String(err)
+        })
+        busy = false
+        finishTaskSteps(false)
+        if (msg) msg.status = 'sent'
+        await pushState()
+        void drainQueue()
+      }
+    }
+
+    const beginTaskInner = (label = 'Starting…'): void => {
+      taskSteps = []
+      pushTaskStep(label)
+    }
+
+    const enqueueOrRun = async (opts: {
+      text: string
+      attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
+      mode?: 'ask' | 'plan' | 'agent'
+      taskLabel?: string
+    }): Promise<void> => {
+      const text = opts.text.trim()
+      const parsed = parseAttachments(opts.attachments)
+      if (!text && !parsed.brain.length) return
+      if (!conversationId) await startNewChat()
+      if (!brain) await connectBrain()
+
+      const messageId = randomId()
+      const display =
+        text || (parsed.ui.length ? `${parsed.ui.length} image${parsed.ui.length > 1 ? 's' : ''}` : '')
+      messages.push({
+        id: messageId,
+        role: 'user',
+        content: display,
+        status: busy || draining ? 'queued' : 'sending',
+        attachments: parsed.ui.length ? parsed.ui : undefined
+      })
+
+      const item: QueuedPrompt = {
+        id: randomId(),
+        messageId,
+        text: text || '(see attached image)',
+        attachments: parsed.brain,
+        mode: opts.mode || mode
+      }
+
+      if (busy || draining) {
+        promptQueue.push(item)
+        await pushState()
+        return
+      }
+
+      await runPromptNow({ ...item, taskLabel: opts.taskLabel })
+    }
+
+    const drainQueue = async (): Promise<void> => {
+      if (busy || draining || !promptQueue.length) return
+      draining = true
+      const next = promptQueue.shift()!
+      draining = false
+      await runPromptNow(next)
+    }
+
+    const clearQueue = async (): Promise<void> => {
+      const ids = new Set(promptQueue.map((q) => q.messageId))
+      promptQueue.splice(0, promptQueue.length)
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (ids.has(messages[i].id) && messages[i].status === 'queued') messages.splice(i, 1)
+      }
+      await pushState()
+    }
+
+    const removeQueued = async (queueId: string): Promise<void> => {
+      const idx = promptQueue.findIndex((q) => q.id === queueId)
+      if (idx < 0) return
+      const [removed] = promptQueue.splice(idx, 1)
+      const mi = messages.findIndex((m) => m.id === removed.messageId)
+      if (mi >= 0 && messages[mi].status === 'queued') messages.splice(mi, 1)
+      await pushState()
+    }
+
+    const moveQueued = async (queueId: string, direction: 'up' | 'down'): Promise<void> => {
+      const idx = promptQueue.findIndex((q) => q.id === queueId)
+      if (idx < 0) return
+      const swap = direction === 'up' ? idx - 1 : idx + 1
+      if (swap < 0 || swap >= promptQueue.length) return
+      const tmp = promptQueue[idx]
+      promptQueue[idx] = promptQueue[swap]
+      promptQueue[swap] = tmp
+      await pushState()
+    }
+
+    const pushTaskStep = (label: string): void => {
+      const text = label.trim()
+      if (!text) return
+      for (const s of taskSteps) {
+        if (s.status === 'active') s.status = 'done'
+      }
+      const last = taskSteps[taskSteps.length - 1]
+      if (last && last.label === text) {
+        last.status = 'active'
+        return
+      }
+      taskSteps.push({ id: randomId(), label: text, status: 'active' })
+      if (taskSteps.length > 14) taskSteps = taskSteps.slice(-14)
+    }
+
+    const finishTaskSteps = (ok: boolean): void => {
+      for (const s of taskSteps) {
+        if (s.status === 'active') s.status = ok ? 'done' : 'error'
+      }
+      if (ok && taskSteps.length) {
+        const last = taskSteps[taskSteps.length - 1]
+        if (last.label !== 'Done') taskSteps.push({ id: randomId(), label: 'Done', status: 'done' })
+      }
+    }
 
     const persistChat = async (): Promise<void> => {
       if (!conversationId || !messages.length) return
@@ -158,10 +377,13 @@ export async function boot(): Promise<void> {
     const loadConversation = async (id: string): Promise<void> => {
       const convo = await memory.get(id)
       messages.splice(0, messages.length)
+      taskSteps = []
+      statusChip = ''
+      promptQueue.splice(0, promptQueue.length)
       if (convo) {
         conversationId = convo.id
         for (const m of convo.messages) {
-          messages.push({ id: m.id, role: m.role, content: m.content })
+          messages.push({ id: m.id, role: m.role, content: m.content, status: 'sent' })
         }
       }
       await pushState()
@@ -172,6 +394,9 @@ export async function boot(): Promise<void> {
       const convo = await memory.create('New chat')
       conversationId = convo.id
       messages.splice(0, messages.length)
+      taskSteps = []
+      statusChip = ''
+      promptQueue.splice(0, promptQueue.length)
       shell.tabs.newAgentSession()
       await pushState()
     }
@@ -187,6 +412,8 @@ export async function boot(): Promise<void> {
         mode,
         busy,
         statusChip,
+        taskSteps,
+        queue: queueSnapshot(),
         conversationId,
         history: history.map((h) => ({
           id: h.id,
@@ -197,6 +424,9 @@ export async function boot(): Promise<void> {
         page,
         tabs: shell.tabs.list(),
         companionOpen: shell.layout.companionOpen,
+        companionWidth: shell.layout.companionWidth,
+        model: settings.brain.acpModel || 'auto',
+        skills: settings.skills,
         settings: settings.brain,
         zoomFactor: settings.zoomFactor,
         windowKind: shell.kind,
@@ -223,7 +453,11 @@ export async function boot(): Promise<void> {
         }
       })
       broadcast(shell, 'tabs:updated', shell.tabs.list())
-      broadcast(shell, 'layout:updated', { companionOpen: shell.layout.companionOpen, kind: shell.kind })
+      broadcast(shell, 'layout:updated', {
+        companionOpen: shell.layout.companionOpen,
+        companionWidth: shell.layout.companionWidth,
+        kind: shell.kind
+      })
       broadcast(shell, 'shields:stats', shields.getStats())
       broadcast(shell, 'zoom:updated', settings.zoomFactor)
     }
@@ -237,26 +471,44 @@ export async function boot(): Promise<void> {
           else messages.push({ id: randomId(), role: 'assistant', content: event.text, streaming: true })
         } else if (event.type === 'tool') {
           const chip = humanStatus(event)
-          if (chip) statusChip = chip
+          if (chip) {
+            statusChip = chip
+            pushTaskStep(chip)
+          }
         } else if (event.type === 'error') {
           const msg = event.message.replace(/\/Users\/[^\s]+|\/home\/[^\s]+|C:\\[^\s]+/g, 'Cursor CLI')
           messages.push({ id: randomId(), role: 'system', content: msg })
+          finishTaskSteps(false)
         } else if (event.type === 'done') {
           const last = messages[messages.length - 1]
           if (last) last.streaming = false
+          for (const m of messages) {
+            if (m.status === 'sending') m.status = 'sent'
+          }
           busy = false
           statusChip = ''
+          finishTaskSteps(true)
           shell.tabs.detachDebugger()
           void persistChat()
+          void drainQueue()
         } else if (event.type === 'permission') {
           broadcast(shell, 'acp:permission', event)
         } else if (event.type === 'ask_question') {
+          shell.layout.setOpen(true)
+          pushTaskStep('Waiting for your answer…')
           broadcast(shell, 'acp:ask_question', event)
         } else if (event.type === 'create_plan') {
+          shell.layout.setOpen(true)
+          pushTaskStep('Plan ready — review it')
           broadcast(shell, 'acp:create_plan', event)
         } else if (event.type === 'status') {
           const chip = humanStatus(event)
-          if (chip) statusChip = chip
+          if (chip) {
+            statusChip = chip
+            pushTaskStep(chip)
+          }
+        } else if (event.type === 'todos') {
+          pushTaskStep('Updating tasks…')
         }
         void pushState()
       })
@@ -348,6 +600,20 @@ export async function boot(): Promise<void> {
       },
       setStatusChip: (s: string) => {
         statusChip = s
+      },
+      beginTask: (label = 'Starting…') => {
+        beginTaskInner(label)
+      },
+      failTask: () => {
+        finishTaskSteps(false)
+      },
+      enqueueOrRun,
+      clearQueue,
+      removeQueued,
+      moveQueued,
+      drainQueue,
+      get queue() {
+        return promptQueue
       }
     }
 
@@ -373,11 +639,23 @@ export async function boot(): Promise<void> {
     setBusy: (v: boolean) => void
     mode: 'ask' | 'plan' | 'agent'
     setMode: (m: 'ask' | 'plan' | 'agent') => void
-    messages: Array<{ id: string; role: 'user' | 'assistant' | 'system' | 'tool'; content: string; streaming?: boolean }>
+    messages: ChatMsg[]
     backend: ElectronBrowserBackend
     approvals: ApprovalHub
     statusChip: string
     setStatusChip: (s: string) => void
+    beginTask: (label?: string) => void
+    failTask: () => void
+    enqueueOrRun: (opts: {
+      text: string
+      attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
+      mode?: 'ask' | 'plan' | 'agent'
+      taskLabel?: string
+    }) => Promise<void>
+    clearQueue: () => Promise<void>
+    removeQueued: (queueId: string) => Promise<void>
+    moveQueued: (queueId: string, direction: 'up' | 'down') => Promise<void>
+    drainQueue: () => Promise<void>
   }
 
   const ctx = (): Ctx => (focused() as Shell & { _ctx: Ctx })._ctx
@@ -444,6 +722,21 @@ export async function boot(): Promise<void> {
     focused().layout.setOpen(open)
     await ctx().pushState()
   })
+  ipcMain.handle('layout:setCompanionWidth', async (_e, width: number, persist = true) => {
+    const shell = focused()
+    const next = shell.layout.setCompanionWidth(width)
+    if (persist) {
+      settings.companionWidth = next
+      await saveSettings(settings)
+    }
+    broadcast(shell, 'layout:updated', {
+      companionOpen: shell.layout.companionOpen,
+      companionWidth: shell.layout.companionWidth,
+      kind: shell.kind
+    })
+    return next
+  })
+  ipcMain.handle('layout:getCompanionWidth', () => focused().layout.companionWidth)
 
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', async (_e, next: AppSettings['brain']) => {
@@ -464,58 +757,79 @@ export async function boot(): Promise<void> {
     void c.brain?.setMode(next)
     void c.pushState()
   })
+  ipcMain.handle('companion:setModel', async (_e, model: string) => {
+    settings.brain.acpModel = model || 'auto'
+    await saveSettings(settings)
+    const c = ctx()
+    if (c.brain) await c.connectBrain()
+    else await c.pushState()
+    return settings.brain.acpModel
+  })
+  ipcMain.handle('skills:list', () => settings.skills)
+  ipcMain.handle('skills:save', async (_e, skill: { id: string; name: string; prompt: string }) => {
+    const idx = settings.skills.findIndex((s) => s.id === skill.id)
+    if (idx >= 0) settings.skills[idx] = skill
+    else settings.skills.push(skill)
+    await saveSettings(settings)
+    await ctx().pushState()
+    return settings.skills
+  })
+  ipcMain.handle('skills:delete', async (_e, id: string) => {
+    settings.skills = settings.skills.filter((s) => s.id !== id)
+    await saveSettings(settings)
+    await ctx().pushState()
+    return settings.skills
+  })
   ipcMain.handle('companion:cancel', async () => {
     const c = ctx()
     await c.brain?.cancel()
     c.setBusy(false)
     c.setStatusChip('')
+    c.failTask()
+    for (const m of c.messages) {
+      if (m.status === 'sending') m.status = 'sent'
+    }
     focused().tabs.detachDebugger()
     await c.pushState()
+    // Leave queued messages; resume next if any
+    await c.drainQueue()
   })
-  ipcMain.handle('companion:send', async (_e, text: string) => {
+  ipcMain.handle(
+    'companion:send',
+    async (
+      _e,
+      payload:
+        | string
+        | {
+            text?: string
+            attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
+          }
+    ) => {
+      const text = typeof payload === 'string' ? payload : payload?.text || ''
+      const attachments = typeof payload === 'string' ? undefined : payload?.attachments
+      await ctx().enqueueOrRun({ text, attachments })
+    }
+  )
+  ipcMain.handle('companion:skill', async (_e, skill: string | { id?: string; prompt?: string }) => {
+    const fromStore =
+      typeof skill === 'string' ? settings.skills.find((s) => s.id === skill || s.name === skill) : null
+    const text =
+      (typeof skill === 'object' && skill.prompt) ||
+      fromStore?.prompt ||
+      (typeof skill === 'string' ? skill : '')
     if (!text.trim()) return
-    const c = ctx()
-    if (!c.conversationId) await c.startNewChat()
-    if (!c.brain) await c.connectBrain()
-    c.messages.push({ id: randomId(), role: 'user', content: text })
-    c.setBusy(true)
-    await c.pushState()
-    let pageContext = ''
-    try {
-      const page = await c.backend.getPageContext()
-      pageContext = `URL: ${page.url}\nTitle: ${page.title}\n\n${page.snapshot}`
-    } catch {
-      pageContext = '(no page)'
-    }
-    await c.brain?.prompt({ text, mode: c.mode, pageContext })
-  })
-  ipcMain.handle('companion:skill', async (_e, skill: string) => {
-    const prompts: Record<string, string> = {
-      summarize: 'Summarize this page in a few short paragraphs.',
-      extract: 'Extract the key structured data from this page (names, prices, links, tables).',
-      translate: 'Translate the main content of this page into English. Keep names intact.',
-      explain: 'Explain this page in plain language. Define jargon.'
-    }
-    const text = prompts[skill] || skill
-    const c = ctx()
-    if (!c.conversationId) await c.startNewChat()
-    if (!c.brain) await c.connectBrain()
-    c.messages.push({ id: randomId(), role: 'user', content: text })
-    c.setBusy(true)
-    await c.pushState()
-    let pageContext = ''
-    try {
-      const page = await c.backend.getPageContext()
-      pageContext = `URL: ${page.url}\nTitle: ${page.title}\n\n${page.snapshot}`
-    } catch {
-      pageContext = '(no page)'
-    }
-    await c.brain?.prompt({
+    const skillId = typeof skill === 'string' ? skill : skill.id
+    await ctx().enqueueOrRun({
       text,
-      mode: skill === 'summarize' || skill === 'explain' ? 'ask' : c.mode,
-      pageContext
+      mode: skillId === 'summarize' || skillId === 'explain' ? 'ask' : undefined,
+      taskLabel: 'Running skill…'
     })
   })
+  ipcMain.handle('companion:queueClear', () => ctx().clearQueue())
+  ipcMain.handle('companion:queueRemove', (_e, id: string) => ctx().removeQueued(id))
+  ipcMain.handle('companion:queueMove', (_e, id: string, direction: 'up' | 'down') =>
+    ctx().moveQueued(id, direction)
+  )
   ipcMain.handle('companion:newChat', () => ctx().startNewChat())
   ipcMain.handle('companion:openChat', (_e, id: string) => ctx().loadConversation(id))
 

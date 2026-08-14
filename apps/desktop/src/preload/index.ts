@@ -17,17 +17,37 @@ const api = {
   },
   layout: {
     toggleCompanion: () => ipcRenderer.invoke('layout:toggleCompanion'),
-    setCompanionOpen: (open: boolean) => ipcRenderer.invoke('layout:setCompanionOpen', open)
+    setCompanionOpen: (open: boolean) => ipcRenderer.invoke('layout:setCompanionOpen', open),
+    setCompanionWidth: (width: number, persist = true) =>
+      ipcRenderer.invoke('layout:setCompanionWidth', width, persist),
+    getCompanionWidth: () => ipcRenderer.invoke('layout:getCompanionWidth')
   },
   companion: {
     refresh: () => ipcRenderer.invoke('companion:state'),
     connect: () => ipcRenderer.invoke('companion:connect'),
-    send: (text: string) => ipcRenderer.invoke('companion:send', text),
+    send: (
+      textOrPayload:
+        | string
+        | {
+            text?: string
+            attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
+          }
+    ) => ipcRenderer.invoke('companion:send', textOrPayload),
     cancel: () => ipcRenderer.invoke('companion:cancel'),
     setMode: (mode: CompanionMode) => ipcRenderer.invoke('companion:setMode', mode),
-    skill: (id: string) => ipcRenderer.invoke('companion:skill', id),
+    setModel: (model: string) => ipcRenderer.invoke('companion:setModel', model),
+    skill: (id: string | { id?: string; prompt?: string }) => ipcRenderer.invoke('companion:skill', id),
     newChat: () => ipcRenderer.invoke('companion:newChat'),
-    openChat: (id: string) => ipcRenderer.invoke('companion:openChat', id)
+    openChat: (id: string) => ipcRenderer.invoke('companion:openChat', id),
+    queueClear: () => ipcRenderer.invoke('companion:queueClear'),
+    queueRemove: (id: string) => ipcRenderer.invoke('companion:queueRemove', id),
+    queueMove: (id: string, direction: 'up' | 'down') =>
+      ipcRenderer.invoke('companion:queueMove', id, direction)
+  },
+  skills: {
+    list: () => ipcRenderer.invoke('skills:list'),
+    save: (skill: { id: string; name: string; prompt: string }) => ipcRenderer.invoke('skills:save', skill),
+    delete: (id: string) => ipcRenderer.invoke('skills:delete', id)
   },
   history: {
     list: () => ipcRenderer.invoke('history:list'),

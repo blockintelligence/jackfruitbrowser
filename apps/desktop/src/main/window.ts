@@ -1,5 +1,5 @@
-import { join } from 'node:path'
 import { BaseWindow, WebContentsView, type Session } from 'electron'
+import { windowIconOption } from './app-icon'
 import { Layout, type Rectangle } from './layout'
 import { preloadPath } from './preload-path'
 import { rendererFile, TabManager } from './tabs'
@@ -28,6 +28,7 @@ export function createShell(session: Session, kind: WindowKind = 'normal'): Shel
     backgroundColor: privateTint,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     trafficLightPosition: { x: 14, y: 16 },
+    ...windowIconOption(),
     ...(process.platform !== 'darwin'
       ? {
           titleBarOverlay: {

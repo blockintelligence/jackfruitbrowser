@@ -9,6 +9,12 @@ export function createBrain(settings: BrainSettings, ctx: BrainFactoryContext): 
   return new CursorAcpProvider(settings, ctx)
 }
 
-export type { BrainProvider, BrainSettings, BrainPrompt, BrainFactoryContext } from './types.js'
+export type {
+  BrainProvider,
+  BrainSettings,
+  BrainPrompt,
+  BrainAttachment,
+  BrainFactoryContext
+} from './types.js'
 export { CursorAcpProvider } from './cursor-acp.js'
 export { OpenAiCompatibleProvider } from './openai-compatible.js'

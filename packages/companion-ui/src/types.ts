@@ -1,13 +1,42 @@
 import type { ReactNode } from 'react'
+import type { SkillItem } from './Composer'
+import type { TaskStep } from './TaskProgress'
 
+export type { TaskStep } from './TaskProgress'
 export type CompanionMode = 'ask' | 'plan' | 'agent'
 export type JackMood = 'idle' | 'listen' | 'think' | 'speak' | 'ask' | 'sleep'
+
+export interface MessageAttachment {
+  id: string
+  name?: string
+  mimeType: string
+  previewUrl?: string
+}
 
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant' | 'system' | 'tool'
   content: string
   streaming?: boolean
+  status?: 'queued' | 'sending' | 'sent'
+  attachments?: MessageAttachment[]
+}
+
+export interface QueueItem {
+  id: string
+  messageId: string
+  text: string
+  attachmentCount: number
+  position: number
+}
+
+export interface SendPayload {
+  text: string
+  attachments?: Array<{
+    mimeType: string
+    name?: string
+    dataUrl: string
+  }>
 }
 
 export interface ApprovalCard {
@@ -40,6 +69,7 @@ export interface HistoryItem {
 export interface CompanionProps {
   messages: ChatMessage[]
   mode: CompanionMode
+  model: string
   busy: boolean
   statusChip?: string
   mood: JackMood
@@ -49,7 +79,12 @@ export interface CompanionProps {
   askQuestions?: {
     requestId: number
     title?: string
-    questions: Array<{ id: string; prompt: string; options: Array<{ id: string; label: string }> }>
+    questions: Array<{
+      id: string
+      prompt: string
+      options: Array<{ id: string; label: string }>
+      allowMultiple?: boolean
+    }>
   } | null
   plan?: { requestId: number; name?: string; overview?: string; plan: string } | null
   settings: {
@@ -58,15 +93,22 @@ export interface CompanionProps {
     openaiApiKey: string
     openaiModel: string
     acpBinary: string
+    acpModel?: string
   }
+  skills: SkillItem[]
   history: HistoryItem[]
+  queue?: QueueItem[]
+  taskSteps?: TaskStep[]
   conversationId?: string
   pageUrl: string
   pageTitle: string
-  onSend: (text: string) => void
+  onSend: (payload: SendPayload) => void
   onCancel: () => void
   onMode: (mode: CompanionMode) => void
-  onSkill: (skill: 'summarize' | 'extract' | 'translate' | 'explain') => void
+  onModel: (model: string) => void
+  onRunSkill: (skill: SkillItem) => void
+  onSaveSkill: (skill: SkillItem) => void
+  onDeleteSkill: (id: string) => void
   onApprove: (id: string, allow: boolean) => void
   onAnswerQuestion: (requestId: number, answers: Array<{ questionId: string; selectedOptionIds: string[] }>) => void
   onPlan: (requestId: number, accepted: boolean) => void
@@ -76,4 +118,8 @@ export interface CompanionProps {
   onNewChat: () => void
   onOpenChat: (id: string) => void
   onDeleteChat: (id: string) => void
+  onOpenUrl?: (url: string) => void
+  onQueueClear?: () => void
+  onQueueRemove?: (id: string) => void
+  onQueueMove?: (id: string, direction: 'up' | 'down') => void
 }

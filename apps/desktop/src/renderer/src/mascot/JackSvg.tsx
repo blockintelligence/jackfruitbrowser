@@ -89,9 +89,9 @@ export function JackSvg({
     <svg width={size} height={height} viewBox="0 0 100 128" aria-label={title} role="img">
       <defs>
         <radialGradient id={fill} cx="38%" cy="32%" r="70%">
-          <stop offset="0%" stopColor="#e7f47c" />
-          <stop offset="45%" stopColor="#c8e04a" />
-          <stop offset="100%" stopColor="#7fa428" />
+          <stop offset="0%" stopColor="#ffe566" />
+          <stop offset="45%" stopColor="#f5c842" />
+          <stop offset="100%" stopColor="#e8a820" />
         </radialGradient>
         <clipPath id={clip}>
           <path d={body} />
@@ -102,18 +102,18 @@ export function JackSvg({
         <path d="M50 14 C62 10 70 22 58 34 C54 28 52 24 50 20 C48 24 46 28 42 34 C30 22 38 10 50 14 Z" fill="#2f5418" />
         <path d="M50 16 C40 8 28 16 34 30 C40 26 46 28 50 34 C48 24 46 18 50 16 Z" fill="#3f6b24" />
         <path d="M50 16 C60 8 72 16 66 30 C60 26 54 28 50 34 C52 24 54 18 50 16 Z" fill="#4a7d2c" />
-        <path d={body} fill={`url(#${fill})`} stroke="#6a8a22" strokeWidth="1.1" strokeLinejoin="round" />
+        <path d={body} fill={`url(#${fill})`} stroke="#3d7a28" strokeWidth="1.1" strokeLinejoin="round" />
         <g clipPath={`url(#${clip})`}>
           {spikes.map((s, i) => (
             <polygon
               key={i}
               points={hexPoints(s.x, s.y, s.r)}
-              fill={s.dark ? '#9cbc32' : '#d4ea5e'}
-              stroke="#6f8f22"
+              fill={s.dark ? '#3d7a28' : '#6bb845'}
+              stroke="#245218"
               strokeWidth="0.55"
             />
           ))}
-          <ellipse cx="50" cy="80" rx="14" ry="12" fill="#d7ee6a" opacity="0.92" />
+          <ellipse cx="50" cy="80" rx="14" ry="12" fill="#ffe566" opacity="0.92" />
         </g>
         {asleep ? (
           <>
@@ -131,7 +131,7 @@ export function JackSvg({
         <path d={mouth} fill="none" stroke="#1a1612" strokeWidth="2.15" strokeLinecap="round" />
         {ask ? (
           <>
-            <circle cx="78" cy="42" r="6" fill="#c8e04a" stroke="#1a1612" strokeWidth="1.5" />
+            <circle cx="78" cy="42" r="6" fill="#f5c842" stroke="#1a1612" strokeWidth="1.5" />
             <text x="78" y="46" textAnchor="middle" fontSize="8" fontWeight="700" fill="#1a1612">
               ?
             </text>

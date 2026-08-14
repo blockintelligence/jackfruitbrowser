@@ -20,6 +20,7 @@ type WindowKind = 'normal' | 'private' | 'tor'
 export function Chrome() {
   const [tabs, setTabs] = useState<Tab[]>([])
   const [companionOpen, setCompanionOpen] = useState(false)
+  const [companionWidth, setCompanionWidth] = useState(380)
   const [kind, setKind] = useState<WindowKind>('normal')
   const [draft, setDraft] = useState('')
   const [omniboxFocused, setOmniboxFocused] = useState(false)
@@ -47,8 +48,9 @@ export function Chrome() {
 
   useEffect(() => {
     const offLayout = window.jackfruit.on('layout:updated', (payload) => {
-      const p = payload as { companionOpen?: boolean; kind?: WindowKind }
+      const p = payload as { companionOpen?: boolean; companionWidth?: number; kind?: WindowKind }
       if (typeof p.companionOpen === 'boolean') setCompanionOpen(p.companionOpen)
+      if (typeof p.companionWidth === 'number') setCompanionWidth(p.companionWidth)
       if (p.kind) setKind(p.kind)
     })
     const offShields = window.jackfruit.on('shields:stats', (stats) => {
@@ -62,6 +64,7 @@ export function Chrome() {
         busy?: boolean
         messages?: Array<{ streaming?: boolean }>
         companionOpen?: boolean
+        companionWidth?: number
         windowKind?: WindowKind
         shields?: Partial<ShieldsView>
         zoomFactor?: number
@@ -69,6 +72,7 @@ export function Chrome() {
       setBusy(Boolean(p.busy))
       setStreaming(Boolean(p.messages?.at(-1)?.streaming))
       if (typeof p.companionOpen === 'boolean') setCompanionOpen(p.companionOpen)
+      if (typeof p.companionWidth === 'number') setCompanionWidth(p.companionWidth)
       if (p.windowKind) setKind(p.windowKind)
       if (p.shields) setShields((s) => ({ ...s, ...p.shields }))
       if (typeof p.zoomFactor === 'number') setZoomFactor(p.zoomFactor)
@@ -213,7 +217,7 @@ export function Chrome() {
         </div>
       </div>
 
-      <div className="relative flex h-[52px] items-center gap-2 bg-[var(--bark-2)] px-3">
+      <div className="relative z-30 flex h-[52px] items-center gap-2 overflow-visible bg-[var(--bark-2)] px-3">
         <IconButton label="Back" disabled={!active?.canGoBack} onClick={() => window.jackfruit.tabs.back()}>
           ‹
         </IconButton>
@@ -244,18 +248,27 @@ export function Chrome() {
             />
           </div>
         </form>
-        <button
-          type="button"
-          aria-label="Shields"
-          onClick={() => {
-            void window.jackfruit.shields.get().then((v) => setShields(v as ShieldsView))
-            setShieldsOpen((v) => !v)
-          }}
-          className="flex h-9 items-center gap-1.5 rounded-full bg-[var(--bark)] px-2.5 text-[12px] text-[var(--flesh)]"
-        >
-          <span aria-hidden>🌿</span>
-          <span className="tabular-nums">{shields.stats.blocked}</span>
-        </button>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            aria-label="Shields"
+            onClick={() => {
+              void window.jackfruit.shields.get().then((v) => setShields(v as ShieldsView))
+              setShieldsOpen((v) => !v)
+            }}
+            className="flex h-9 items-center gap-1.5 rounded-full bg-[var(--bark)] px-2.5 text-[12px] text-[var(--flesh)]"
+          >
+            <span aria-hidden>🌿</span>
+            <span className="tabular-nums">{shields.stats.blocked}</span>
+          </button>
+          <ShieldsPopover
+            open={shieldsOpen}
+            view={shields}
+            onClose={() => setShieldsOpen(false)}
+            onToggle={(enabled) => void window.jackfruit.shields.set({ enabled })}
+            onMode={(mode) => void window.jackfruit.shields.set({ mode })}
+          />
+        </div>
         <button
           type="button"
           aria-label="Settings"
@@ -264,27 +277,22 @@ export function Chrome() {
             setShieldsOpen(false)
             void window.jackfruit.tabs.openSettings()
           }}
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bark)] text-[15px] text-[var(--text)] hover:text-[var(--flesh)]"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--bark)] text-[15px] text-[var(--text)] hover:text-[var(--flesh)]"
         >
           ⚙
         </button>
         {!companionOpen ? mascot : null}
-        <ShieldsPopover
-          open={shieldsOpen}
-          view={shields}
-          onClose={() => setShieldsOpen(false)}
-          onToggle={(enabled) => void window.jackfruit.shields.set({ enabled })}
-          onMode={(mode) => void window.jackfruit.shields.set({ mode })}
-        />
       </div>
 
       <div className="flex min-h-0 flex-1">
         <div className="min-w-0 flex-1" />
         <JackDrawer
           open={companionOpen}
+          width={companionWidth}
           mascot={mascot}
           mood={mood}
           onAskingChange={setAsking}
+          onWidthChange={(w) => setCompanionWidth(Math.min(560, Math.max(300, Math.round(w))))}
         />
       </div>
     </div>

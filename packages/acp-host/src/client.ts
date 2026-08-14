@@ -1,7 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import readline from 'node:readline'
-import type { AcpEvent, AcpMcpServerStdio, CompanionMode, PromptResult } from './types.js'
+import type {
+  AcpContentBlock,
+  AcpEvent,
+  AcpMcpServerStdio,
+  CompanionMode,
+  PromptCapabilities,
+  PromptResult
+} from './types.js'
 
 interface Pending {
   resolve: (value: unknown) => void
@@ -22,6 +29,7 @@ export class AcpHost extends EventEmitter {
   private pending = new Map<number, Pending>()
   private sessionId: string | null = null
   private bufferClosed = false
+  private promptCapabilities: PromptCapabilities = {}
 
   constructor(private readonly options: AcpHostOptions) {
     super()
@@ -33,6 +41,14 @@ export class AcpHost extends EventEmitter {
 
   getSessionId(): string | null {
     return this.sessionId
+  }
+
+  getPromptCapabilities(): PromptCapabilities {
+    return { ...this.promptCapabilities }
+  }
+
+  supportsImages(): boolean {
+    return this.promptCapabilities.image !== false
   }
 
   async start(): Promise<void> {
@@ -62,14 +78,17 @@ export class AcpHost extends EventEmitter {
     const rl = readline.createInterface({ input: this.child.stdout })
     rl.on('line', (line) => this.onLine(line))
 
-    await this.send('initialize', {
+    const init = (await this.send('initialize', {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false
       },
-      clientInfo: { name: 'jackfruit-browser', version: '0.1.0' }
-    })
+      clientInfo: { name: 'jackfruit-browser', title: 'Jackfruit Browser', version: '0.1.0' }
+    })) as {
+      agentCapabilities?: { promptCapabilities?: PromptCapabilities }
+    }
+    this.promptCapabilities = init?.agentCapabilities?.promptCapabilities || { image: true }
 
     await this.send('authenticate', { methodId: 'cursor_login' })
 
@@ -92,11 +111,19 @@ export class AcpHost extends EventEmitter {
     }
   }
 
-  async prompt(text: string): Promise<PromptResult> {
+  async prompt(input: string | AcpContentBlock[]): Promise<PromptResult> {
     if (!this.sessionId) throw new Error('ACP session is not started')
+    const blocks: AcpContentBlock[] = typeof input === 'string' ? [{ type: 'text', text: input }] : input
+    const prompt = this.supportsImages()
+      ? blocks
+      : blocks.map((b) =>
+          b.type === 'image'
+            ? ({ type: 'text', text: `[Image attached: ${b.mimeType}${b.uri ? ` ${b.uri}` : ''}]` } as AcpContentBlock)
+            : b
+        )
     const result = (await this.send('session/prompt', {
       sessionId: this.sessionId,
-      prompt: [{ type: 'text', text }]
+      prompt
     })) as { stopReason?: string }
     this.emit('event', { type: 'done', stopReason: result?.stopReason } satisfies AcpEvent)
     return { stopReason: result?.stopReason }
