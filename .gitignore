@@ -1,0 +1,15 @@
+node_modules
+dist
+out
+release
+.DS_Store
+*.log
+.env
+.env.local
+.vite
+coverage
+.idea
+.vscode/*
+!.vscode/extensions.json
+*.tsbuildinfo
+.pnpm-store

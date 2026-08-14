@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@source "../../../../../packages/companion-ui/src/**/*.tsx";
+
+:root {
+  --bark: #14110e;
+  --bark-2: #1e1a15;
+  --bark-3: #2a251f;
+  --flesh: #c8e04a;
+  --ink: #1a1612;
+  --text: #f6f1e6;
+  --muted: #a39a8c;
+  --line: rgba(246, 241, 230, 0.1);
+  --glow: rgba(200, 224, 74, 0.18);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bark);
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  user-select: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+@keyframes jack-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes jack-think {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+
+@keyframes jack-speak {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+.jack-mood-idle {
+  animation: jack-bob 2.8s ease-in-out infinite;
+}
+.jack-mood-listen {
+  animation: jack-bob 1.4s ease-in-out infinite;
+}
+.jack-mood-think {
+  animation: jack-think 1.2s ease-in-out infinite;
+}
+.jack-mood-speak {
+  animation: jack-speak 0.7s ease-in-out infinite;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3a332b;
+  border-radius: 99px;
+}

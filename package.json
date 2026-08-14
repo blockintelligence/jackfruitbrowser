@@ -1,0 +1,17 @@
+{
+  "name": "jackfruit-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform agentic desktop browser powered by your Cursor subscription",
+  "packageManager": "pnpm@10.12.1",
+  "scripts": {
+    "dev": "pnpm --filter @jackfruit/desktop dev",
+    "start": "pnpm --filter @jackfruit/desktop start",
+    "build": "pnpm --filter @jackfruit/desktop build",
+    "pack": "pnpm --filter @jackfruit/desktop pack:app",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["electron", "esbuild", "electron-winstaller"]
+  }
+}

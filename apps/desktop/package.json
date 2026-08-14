@@ -1,0 +1,44 @@
+{
+  "name": "@jackfruit/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Jackfruit Browser desktop shell",
+  "author": "Jackfruit",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "node scripts/launch.cjs electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "node scripts/launch.cjs electron-vite preview",
+    "start": "node scripts/launch.cjs electron .",
+    "pack:app": "electron-vite build && node scripts/launch.cjs electron-builder",
+    "pack:mac": "electron-vite build && node scripts/launch.cjs electron-builder --mac",
+    "pack:win": "electron-vite build && node scripts/launch.cjs electron-builder --win",
+    "pack:linux": "electron-vite build && node scripts/launch.cjs electron-builder --linux",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.18.2",
+    "@jackfruit/acp-host": "workspace:*",
+    "@jackfruit/actuator": "workspace:*",
+    "@jackfruit/companion-ui": "workspace:*",
+    "@jackfruit/mcp-server": "workspace:*",
+    "@jackfruit/memory": "workspace:*",
+    "@jackfruit/providers": "workspace:*",
+    "lottie-react": "^2.4.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/node": "^22.17.0",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.7.0",
+    "electron": "^37.2.6",
+    "electron-builder": "^26.0.12",
+    "electron-vite": "^4.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.11",
+    "typescript": "^5.8.3",
+    "vite": "^7.0.6"
+  }
+}
