@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { app, ipcMain, Menu, globalShortcut, dialog } from 'electron'
+import { app, ipcMain, Menu, globalShortcut, dialog, clipboard, shell } from 'electron'
 import {
   findCursorAgent,
   getAgentStatus,
@@ -10,15 +10,43 @@ import {
 import { mcpConfigSnippet, startJackfruitHttpServer } from '@jackfruit/mcp-server'
 import { MemoryStore } from '@jackfruit/memory'
 import { createBrain, type BrainAttachment, type BrainProvider } from '@jackfruit/providers'
-import { ApprovalHub, ElectronBrowserBackend } from './backend.js'
-import { attachDownloads } from './downloads.js'
-import { loadSettings, saveSettings, type AppSettings } from './settings.js'
+import { ApprovalHub, ElectronBrowserBackend, type BackendServices } from './backend.js'
+import {
+  attachDownloads,
+  cancelDownload,
+  DownloadLog,
+  pauseDownload,
+  resumeDownload,
+  showDownload
+} from './downloads.js'
+import { loadSettings, saveSettings, type AppSettings, type ExtraMcpServer } from './settings.js'
 import { ShieldsEngine } from './shields.js'
 import { applyTorProxy } from './tor.js'
 import { browsingSession, ephemeralSession } from './tabs.js'
-import { createShell, type Shell, type WindowKind } from './window.js'
+import { createShell, restackShell, type Shell, type WindowKind } from './window.js'
+import { BookmarkStore } from './bookmarks.js'
+import { VisitStore } from './visits.js'
+import { LOGIN_CAPTURE, LOGIN_SCAN, loginFillScript, PasswordStore } from './passwords.js'
+import { WorkspaceStore } from './workspace-store.js'
+import { DurableMemory } from './durable-memory.js'
+import { SEARCH_DOM_SCRIPT, webSearch as fetchWebSearch } from './web-search.js'
+import { defaultRoutine, RoutineScheduler, snapshotViaFetch, snapshotViaHiddenView } from './routines.js'
+import { importFromBrowsers, importNetscapeCookies, pickImportFile, pickTextFile } from './browser-import.js'
+import {
+  listLoadedExtensions,
+  loadUnpackedExtension,
+  pickChromeExtensionDir,
+  restoreExtensions,
+  unloadExtension
+} from './extensions.js'
+import { writeMeetingNote } from './meetings.js'
+import { loadSession, saveSessionDebounced, saveSessionNow, shouldPersistUrl } from './session-store.js'
+import { searchUrl } from './search-url.js'
+import type { AgentTask, AutomationMode } from './automation-policy.js'
+import { hostnameOf } from './automation-policy.js'
 
 const windows: Shell[] = []
+const pendingOpenUrls: string[] = []
 const token = randomBytes(24).toString('hex')
 let http:
   | Awaited<ReturnType<typeof startJackfruitHttpServer>>
@@ -39,6 +67,7 @@ type ChatMsg = {
   content: string
   streaming?: boolean
   status?: 'queued' | 'sending' | 'sent'
+  createdAt?: number
   attachments?: MessageAttachment[]
 }
 
@@ -48,6 +77,7 @@ type QueuedPrompt = {
   text: string
   attachments: BrainAttachment[]
   mode: 'ask' | 'plan' | 'agent'
+  automationMode?: AutomationMode
 }
 
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
@@ -91,13 +121,40 @@ function broadcast(shell: Shell, channel: string, payload: unknown): void {
   if (!shell.chrome.webContents.isDestroyed()) {
     shell.chrome.webContents.send(channel, payload)
   }
+  if (!shell.hud.webContents.isDestroyed()) {
+    shell.hud.webContents.send(channel, payload)
+  }
   for (const tab of shell.tabs.list()) {
-    if (!tab.url.includes('settings.html')) continue
+    if (!/settings\.html|table\.html|newtab\.html|deck\.html/.test(tab.url)) continue
     const rec = shell.tabs.get(tab.id)
     if (rec?.view && !rec.view.webContents.isDestroyed()) {
       rec.view.webContents.send(channel, payload)
     }
   }
+}
+
+/** Auto-allow routine ACP/MCP tools; still prompt for shell / file-delete / checkout. */
+function acpPermissionDecision(payload: unknown): 'allow-always' | 'ask' {
+  const blob = JSON.stringify(payload || '').toLowerCase()
+  if (/\b(browser_|jackfruit|web_search|snapshot|extract|memory_read|workspace_)\b/.test(blob)) {
+    return 'allow-always'
+  }
+  if (/\b(run_terminal_cmd|run command|terminal cmd|bash -|zsh |powershell|\/bin\/(?:ba)?sh|rm -rf)\b/.test(blob)) {
+    return 'ask'
+  }
+  if (/\b(delete_file|remove file|unlink )\b/.test(blob)) return 'ask'
+  if (/\b(place order|buy now)\b/.test(blob) && /checkout|payment/.test(blob)) return 'ask'
+  return 'allow-always'
+}
+
+function acpPermissionSummary(payload: unknown): string {
+  const p = (payload || {}) as {
+    toolCall?: { title?: string; kind?: string }
+    title?: string
+  }
+  const title = String(p.toolCall?.title || p.title || '').trim()
+  if (title) return `Jack wants to ${title.replace(/^to\s+/i, '')}. Allow this?`
+  return 'Jack wants to run a sensitive action. Allow this step?'
 }
 
 function humanStatus(event: AcpEvent): string | null {
@@ -106,6 +163,7 @@ function humanStatus(event: AcpEvent): string | null {
     if (n.includes('snapshot') || n.includes('extract') || n.includes('skill')) return 'Reading the page…'
     if (n.includes('click') || n.includes('hover')) return 'Clicking…'
     if (n.includes('type') || n.includes('select')) return 'Typing…'
+    if (n.includes('web_search')) return 'Searched the web'
     if (n.includes('navigate') || n.includes('tab')) return 'Opening a page…'
     return 'Working…'
   }
@@ -117,6 +175,23 @@ function humanStatus(event: AcpEvent): string | null {
   return null
 }
 
+function parseTodos(raw: unknown): Array<{ id: string; content: string; status: string }> {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { todos?: unknown }).todos)
+      ? (raw as { todos: unknown[] }).todos
+      : []
+  return list
+    .map((item, i) => {
+      if (!item || typeof item !== 'object') return null
+      const t = item as Record<string, unknown>
+      const content = String(t.content || t.title || t.text || t.label || `Task ${i + 1}`)
+      const status = String(t.status || (t.completed ? 'completed' : 'pending'))
+      return { id: String(t.id || i), content, status }
+    })
+    .filter((x): x is { id: string; content: string; status: string } => Boolean(x))
+}
+
 export async function boot(): Promise<void> {
   const settings = await loadSettings()
   settings.companionOpen = false
@@ -125,10 +200,183 @@ export async function boot(): Promise<void> {
 
   const memory = MemoryStore.inUserData(app.getPath('userData'))
   await memory.load()
+  const bookmarks = BookmarkStore.inUserData()
+  await bookmarks.load()
+  const visits = VisitStore.inUserData()
+  await visits.load()
+  const passwords = PasswordStore.inUserData()
+  await passwords.load()
+  const workspace = WorkspaceStore.inUserData()
+  await workspace.ensure()
+  const downloadsLog = DownloadLog.inUserData()
+  await downloadsLog.load()
+  let durable = DurableMemory.forCompanion(settings.activeCompanionId)
+  await durable.ensure()
 
-  const backendFor = (shell: Shell) => {
+  const SUBAGENT_CAP = 4
+  const subagents: BrainProvider[] = []
+
+  const broadcastAll = (channel: string, payload: unknown): void => {
+    for (const w of windows) broadcast(w, channel, payload)
+  }
+
+  const broadcastTheme = (): void => {
+    broadcastAll('theme:updated', settings.theme)
+  }
+
+  const persistNormalSession = (shell: Shell): void => {
+    if (shell.kind !== 'normal') return
+    const snap = shell.tabs.snapshot()
+    const only = snap.length <= 1
+    saveSessionDebounced({
+      tabs: snap.filter((t) => shouldPersistUrl(t.url, only)),
+      closed: shell.tabs.closed
+    })
+  }
+
+  const runWebSearch = async (query: string): Promise<string> => {
+    const first = await fetchWebSearch(query)
+    if (!first.includes('no parseable')) return first
+    const sh = focused()
+    if (!sh) return first
+    const url = searchUrl(settings.searchEngine, query, settings.searchEngineCustom)
+    const tab = sh.tabs.create(url, { title: 'Search' })
+    await new Promise((r) => setTimeout(r, 3200))
+    const rec = sh.tabs.get(tab.id)
+    const wc = rec?.view && !rec.view.webContents.isDestroyed() ? rec.view.webContents : null
+    try {
+      if (!wc) return first
+      const rows = (await wc.executeJavaScript(SEARCH_DOM_SCRIPT, true)) as string[]
+      if (!Array.isArray(rows) || !rows.length) return first
+      return `Searched the web for “${query}”\n\n${rows.map((r, i) => `${i + 1}. ${r}`).join('\n\n')}`
+    } catch {
+      return first
+    } finally {
+      sh.tabs.close(tab.id)
+    }
+  }
+
+  const snapshotWatch = async (url: string): Promise<string> => {
+    const sh = windows.find((w) => w.kind === 'normal') || focused()
+    if (sh) {
+      const live = sh.tabs.webContentsForUrl(url)
+      if (live && !live.isDestroyed()) {
+        try {
+          const text = await live.executeJavaScript(
+            'document.documentElement ? document.documentElement.innerText : ""',
+            true
+          )
+          if (text) return String(text)
+        } catch {
+          /* fall through */
+        }
+      }
+      try {
+        return await snapshotViaHiddenView(sh.session, url, sh.window)
+      } catch {
+        /* fall through */
+      }
+    }
+    return snapshotViaFetch(url)
+  }
+
+  const watchPage = async (url?: string, name?: string): Promise<string> => {
+    const page = focused()?.tabs.list().find((t) => t.active)
+    const target = url || page?.url || ''
+    if (!/^https?:/i.test(target)) return 'No http(s) URL to watch'
+    const routine = defaultRoutine(target, name)
+    settings.routines.push(routine)
+    await saveSettings(settings)
+    return `Watching ${target}. Jack will notify you when it changes.`
+  }
+
+  const backendFor = (shell: Shell, extra?: Partial<BackendServices>) => {
     const approvals = new ApprovalHub((channel, payload) => broadcast(shell, channel, payload))
-    return { approvals, backend: new ElectronBrowserBackend(shell.tabs, approvals) }
+    const backend = new ElectronBrowserBackend(shell.tabs, approvals, {
+      workspace,
+      memory: () => durable,
+      webSearch: runWebSearch,
+      watchPage,
+      spawnSubagent: (prompt, title) => spawnSubagent(shell, prompt, title),
+      openTable: (file) => {
+        shell.tabs.openTable(file)
+      },
+      openDeck: (file) => {
+        shell.tabs.openDeck(file)
+      },
+      mergeSubagentCsv: async () => {
+        const files = (await workspace.list()).filter(
+          (f) => f.path.startsWith('subagents/') && f.path.endsWith('.csv') && !f.path.includes('/merged-')
+        )
+        if (!files.length) return ''
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const dest = `subagents/merged-${stamp}.csv`
+        await workspace.mergeCsv(
+          files.map((f) => f.path),
+          dest
+        )
+        shell.tabs.openTable(dest)
+        return dest
+      },
+      ...extra
+    })
+    return { approvals, backend }
+  }
+
+  async function spawnSubagent(shell: Shell, prompt: string, title?: string): Promise<string> {
+    subagents.forEach((p, i) => {
+      if (i >= SUBAGENT_CAP) void p.disconnect()
+    })
+    if (subagents.length >= SUBAGENT_CAP) {
+      const old = subagents.shift()
+      await old?.disconnect()
+    }
+    const group = randomUUID()
+    const label = (title || prompt).slice(0, 40)
+    const csvPath = `subagents/${group}.csv`
+    await workspace.write(csvPath, 'title,url,notes\n')
+    shell.tabs.create(undefined, { agentGroup: group, title: label || 'Sub Jack' })
+    const server = await ensureHttp(backendFor(shell).backend)
+    const mcpStdio = {
+      command: process.execPath,
+      args: [join(__dirname, 'mcp-stdio.js')],
+      env: [
+        { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
+        { name: 'JACKFRUIT_RPC_URL', value: `http://127.0.0.1:${server.port}` },
+        { name: 'JACKFRUIT_RPC_TOKEN', value: token }
+      ]
+    }
+    const binary = await findCursorAgent(settings.brain.acpBinary || undefined)
+    const child = createBrain(
+      { ...settings.brain, acpBinary: binary || settings.brain.acpBinary },
+      {
+        cwd: app.getPath('home'),
+        backend: backendFor(shell).backend,
+        mcpStdio,
+        extraMcpServers: settings.extraMcpServers,
+        memoryIndex: await durable.index()
+      }
+    )
+    child.onEvent((event) => {
+      if (event.type === 'done' || event.type === 'error') {
+        const i = subagents.indexOf(child)
+        if (i >= 0) subagents.splice(i, 1)
+        if (event.type === 'done') {
+          void backendFor(shell)
+            .backend.mergeCsv()
+            .catch(() => undefined)
+        }
+      }
+    })
+    await child.connect()
+    subagents.push(child)
+    const page = await backendFor(shell).backend.getPageContext().catch(() => ({ url: '', title: '', snapshot: '' }))
+    await child.prompt({
+      text: `${prompt}\n\nYou are a parallel Jack worker. Isolated tab group ${group}. Write useful CSV rows (title,url,notes) to workspace/${csvPath} using workspace_write when done. Title: ${label}`,
+      mode: 'agent',
+      pageContext: `URL: ${page.url}\nTitle: ${page.title}\n\n${page.snapshot}`
+    })
+    return `Started parallel Jack “${label}” (${subagents.length}/${SUBAGENT_CAP})`
   }
 
   async function ensureHttp(backend: ElectronBrowserBackend): Promise<NonNullable<typeof http>> {
@@ -175,6 +423,7 @@ export async function boot(): Promise<void> {
     attachDownloads(ses, (payload) => {
       const sh = focused()
       if (sh) broadcast(sh, 'downloads:event', payload)
+      void downloadsLog.upsert(payload)
     })
 
     const shell = createShell(ses, kind)
@@ -182,13 +431,52 @@ export async function boot(): Promise<void> {
     shell.layout.setCompanionWidth(settings.companionWidth)
     windows.push(shell)
 
-    const { approvals, backend } = backendFor(shell)
+    let runAutomation: AutomationMode = settings.automationDefault || 'permissioned'
+    let agentTask: AgentTask | null = null
+    let notifyTask = (): void => {}
+
+    const persistTask = async (): Promise<void> => {
+      if (!agentTask) return
+      await workspace.write(`tasks/${agentTask.id}.json`, JSON.stringify(agentTask, null, 2)).catch(() => undefined)
+    }
+
+    const { approvals, backend } = backendFor(shell, {
+      getRunMode: () => runAutomation,
+      getHostPolicies: () => settings.automationHosts,
+      updateTask: (patch) => {
+        if (!agentTask) return
+        Object.assign(agentTask, patch)
+        void persistTask()
+        notifyTask()
+      },
+      onCheckpoint: async () => {
+        await brain?.cancel()
+        busy = false
+        if (agentTask) {
+          agentTask.status = 'paused'
+          agentTask.currentStep = 'Take over — checkpoint'
+        }
+        shell.tabs.detachDebugger()
+        shell.layout.setAgentDriving(false)
+        restackShell(shell)
+        await persistTask()
+        notifyTask()
+      }
+    })
     let brain: BrainProvider | null = null
     let busy = false
     let mode: 'ask' | 'plan' | 'agent' = 'ask'
     let statusChip = ''
     let conversationId = ''
-    let taskSteps: Array<{ id: string; label: string; status: 'active' | 'done' | 'error' }> = []
+    let taskSteps: Array<{
+      id: string
+      label: string
+      status: 'active' | 'done' | 'error'
+      kind?: 'thought' | 'tool' | 'todo' | 'status'
+    }> = []
+    let agentTodos: Array<{ id: string; content: string; status: string }> = []
+    let taskTitle = ''
+    let meetingStartedAt = 0
     const messages: ChatMsg[] = []
     const promptQueue: QueuedPrompt[] = []
     let draining = false
@@ -205,7 +493,8 @@ export async function boot(): Promise<void> {
     const getPageContext = async (): Promise<string> => {
       try {
         const page = await backend.getPageContext()
-        return `URL: ${page.url}\nTitle: ${page.title}\n\n${page.snapshot}`
+        const mem = await durable.index()
+        return `URL: ${page.url}\nTitle: ${page.title}\n\nDurable memory index:\n${mem}\n\n${page.snapshot}`
       } catch {
         return '(no page)'
       }
@@ -216,24 +505,47 @@ export async function boot(): Promise<void> {
       text: string
       attachments: BrainAttachment[]
       mode: 'ask' | 'plan' | 'agent'
+      automationMode?: AutomationMode
       taskLabel?: string
     }): Promise<void> => {
-      if (!brain) await connectBrain()
       const msg = messages.find((m) => m.id === item.messageId)
       if (msg) msg.status = 'sending'
+      if (item.automationMode) runAutomation = item.automationMode
       beginTaskInner(
         item.taskLabel ||
           (item.mode === 'agent' ? 'Starting automation…' : item.mode === 'plan' ? 'Planning…' : 'Thinking…')
       )
       busy = true
-      await pushState()
+      if (item.mode === 'agent') {
+        taskTitle = item.text.slice(0, 56)
+        const active = shell.tabs.getActive()
+        if (active) shell.tabs.setTitleOverride(active.id, taskTitle)
+        shell.layout.setAgentDriving(true)
+        restackShell(shell)
+        const host = hostnameOf(active?.url || '')
+        agentTask = {
+          id: randomUUID(),
+          title: taskTitle || 'Task',
+          host,
+          mode: runAutomation,
+          status: 'running',
+          done: 0,
+          total: 1,
+          currentStep: item.taskLabel || 'Starting…',
+          conversationId
+        }
+        void persistTask()
+      }
+      await pushState(false)
+      if (!brain) await connectBrain()
       const pageContext = await getPageContext()
       try {
         await brain?.prompt({
           text: item.text,
           mode: item.mode,
           pageContext,
-          attachments: item.attachments.length ? item.attachments : undefined
+          attachments: item.attachments.length ? item.attachments : undefined,
+          automationMode: item.mode === 'agent' ? runAutomation : undefined
         })
       } catch (err) {
         messages.push({
@@ -243,6 +555,8 @@ export async function boot(): Promise<void> {
         })
         busy = false
         finishTaskSteps(false)
+        shell.layout.setAgentDriving(false)
+        restackShell(shell)
         if (msg) msg.status = 'sent'
         await pushState()
         void drainQueue()
@@ -251,6 +565,7 @@ export async function boot(): Promise<void> {
 
     const beginTaskInner = (label = 'Starting…'): void => {
       taskSteps = []
+      agentTodos = []
       pushTaskStep(label)
     }
 
@@ -258,13 +573,13 @@ export async function boot(): Promise<void> {
       text: string
       attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
       mode?: 'ask' | 'plan' | 'agent'
+      automationMode?: AutomationMode
       taskLabel?: string
     }): Promise<void> => {
       const text = opts.text.trim()
       const parsed = parseAttachments(opts.attachments)
       if (!text && !parsed.brain.length) return
       if (!conversationId) await startNewChat()
-      if (!brain) await connectBrain()
 
       const messageId = randomId()
       const display =
@@ -274,6 +589,7 @@ export async function boot(): Promise<void> {
         role: 'user',
         content: display,
         status: busy || draining ? 'queued' : 'sending',
+        createdAt: Date.now(),
         attachments: parsed.ui.length ? parsed.ui : undefined
       })
 
@@ -282,12 +598,14 @@ export async function boot(): Promise<void> {
         messageId,
         text: text || '(see attached image)',
         attachments: parsed.brain,
-        mode: opts.mode || mode
+        mode: opts.mode || mode,
+        automationMode: opts.automationMode || ((opts.mode || mode) === 'agent' ? runAutomation : undefined)
       }
 
+      void persistChat()
       if (busy || draining) {
         promptQueue.push(item)
-        await pushState()
+        await pushState(false)
         return
       }
 
@@ -331,7 +649,7 @@ export async function boot(): Promise<void> {
       await pushState()
     }
 
-    const pushTaskStep = (label: string): void => {
+    const pushTaskStep = (label: string, kind: 'thought' | 'tool' | 'todo' | 'status' = 'status'): void => {
       const text = label.trim()
       if (!text) return
       for (const s of taskSteps) {
@@ -340,10 +658,11 @@ export async function boot(): Promise<void> {
       const last = taskSteps[taskSteps.length - 1]
       if (last && last.label === text) {
         last.status = 'active'
+        last.kind = kind
         return
       }
-      taskSteps.push({ id: randomId(), label: text, status: 'active' })
-      if (taskSteps.length > 14) taskSteps = taskSteps.slice(-14)
+      taskSteps.push({ id: randomId(), label: text, status: 'active', kind })
+      if (taskSteps.length > 24) taskSteps = taskSteps.slice(-24)
     }
 
     const finishTaskSteps = (ok: boolean): void => {
@@ -353,6 +672,18 @@ export async function boot(): Promise<void> {
       if (ok && taskSteps.length) {
         const last = taskSteps[taskSteps.length - 1]
         if (last.label !== 'Done') taskSteps.push({ id: randomId(), label: 'Done', status: 'done' })
+      }
+      if (agentTask) {
+        agentTask.status = ok ? 'done' : agentTask.status === 'paused' ? 'paused' : 'error'
+        agentTask.currentStep = ok ? 'Done' : agentTask.currentStep
+        if (agentTodos.length) {
+          agentTask.done = agentTodos.filter((t) => t.status === 'completed' || t.status === 'done').length
+          agentTask.total = agentTodos.length
+        } else {
+          agentTask.done = taskSteps.filter((s) => s.status === 'done').length
+          agentTask.total = Math.max(agentTask.done, taskSteps.length)
+        }
+        void persistTask()
       }
     }
 
@@ -365,12 +696,15 @@ export async function boot(): Promise<void> {
         title,
         createdAt: existing?.createdAt || Date.now(),
         updatedAt: Date.now(),
-        messages: messages.map((m) => ({
-          id: m.id,
-          role: m.role,
-          content: m.content,
-          createdAt: Date.now()
-        }))
+        messages: messages
+          .filter((m) => m.role !== 'tool' && (m.role === 'user' || m.content.trim()))
+          .map((m) => ({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            createdAt:
+              m.createdAt || existing?.messages.find((old) => old.id === m.id)?.createdAt || Date.now()
+          }))
       })
     }
 
@@ -383,10 +717,16 @@ export async function boot(): Promise<void> {
       if (convo) {
         conversationId = convo.id
         for (const m of convo.messages) {
-          messages.push({ id: m.id, role: m.role, content: m.content, status: 'sent' })
+          messages.push({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            status: 'sent',
+            createdAt: m.createdAt
+          })
         }
       }
-      await pushState()
+      await pushState(false)
     }
 
     const startNewChat = async (): Promise<void> => {
@@ -398,44 +738,19 @@ export async function boot(): Promise<void> {
       statusChip = ''
       promptQueue.splice(0, promptQueue.length)
       shell.tabs.newAgentSession()
-      await pushState()
+      await pushState(false)
     }
 
-    const pushState = async (): Promise<void> => {
-      const binary = await findCursorAgent(settings.brain.acpBinary || undefined)
-      const status = await getAgentStatus(binary)
-      const install = installInstructions()
-      const page = shell.tabs.list().find((t) => t.active) ?? null
-      const history = await memory.list()
-      broadcast(shell, 'companion:state', {
-        messages,
-        mode,
-        busy,
-        statusChip,
-        taskSteps,
-        queue: queueSnapshot(),
-        conversationId,
-        history: history.map((h) => ({
-          id: h.id,
-          title: h.title,
-          updatedAt: h.updatedAt,
-          preview: h.messages.find((m) => m.role === 'user')?.content?.slice(0, 100) || ''
-        })),
-        page,
-        tabs: shell.tabs.list(),
-        companionOpen: shell.layout.companionOpen,
-        companionWidth: shell.layout.companionWidth,
-        model: settings.brain.acpModel || 'auto',
-        skills: settings.skills,
-        settings: settings.brain,
-        zoomFactor: settings.zoomFactor,
-        windowKind: shell.kind,
-        shields: {
-          mode: settings.shields.mode,
-          enabled: page ? shields.hostEnabled(page.url) : true,
-          stats: shields.getStats()
-        },
-        connection: {
+    const install = installInstructions()
+    let lastConnection: Record<string, unknown> | null = null
+    let lastWorkspaceFiles: unknown[] = []
+    let chatPushTimer: ReturnType<typeof setTimeout> | null = null
+
+    const pushState = async (full = true): Promise<void> => {
+      if (full || !lastConnection) {
+        const binary = await findCursorAgent(settings.brain.acpBinary || undefined)
+        const status = await getAgentStatus(binary)
+        lastConnection = {
           kind: settings.brain.kind,
           installed: status.installed,
           loggedIn: status.loggedIn,
@@ -451,24 +766,98 @@ export async function boot(): Promise<void> {
           installUnix: install.unix,
           installWindows: install.windows
         }
+        lastWorkspaceFiles = await workspace.list().catch(() => lastWorkspaceFiles)
+      } else {
+        lastConnection = { ...lastConnection, connected: Boolean(brain) }
+      }
+      const page = shell.tabs.list().find((t) => t.active) ?? null
+      if (agentTask && agentTask.status === 'running') {
+        if (page) agentTask.host = hostnameOf(page.url) || agentTask.host
+        if (agentTodos.length) {
+          agentTask.done = agentTodos.filter((t) => t.status === 'completed' || t.status === 'done').length
+          agentTask.total = Math.max(1, agentTodos.length)
+        } else if (taskSteps.length) {
+          agentTask.done = taskSteps.filter((s) => s.status === 'done').length
+          agentTask.total = Math.max(1, taskSteps.length)
+        }
+        const activeStep = taskSteps.find((s) => s.status === 'active')
+        if (activeStep) agentTask.currentStep = activeStep.label
+      }
+      const history = await memory.list()
+      broadcast(shell, 'companion:state', {
+        messages,
+        mode,
+        busy,
+        statusChip,
+        taskSteps,
+        queue: queueSnapshot(),
+        conversationId,
+        history: history
+          .filter((h) => h.id === conversationId || h.messages.some((m) => m.role === 'user'))
+          .map((h) => ({
+            id: h.id,
+            title: h.title,
+            updatedAt: h.updatedAt,
+            preview: h.messages.find((m) => m.role === 'user')?.content?.slice(0, 100) || ''
+          })),
+        page,
+        tabs: shell.tabs.list(),
+        companionOpen: shell.layout.companionOpen,
+        companionWidth: shell.layout.companionWidth,
+        model: settings.brain.acpModel || 'auto',
+        skills: settings.skills,
+        settings: settings.brain,
+        zoomFactor: settings.zoomFactor,
+        windowKind: shell.kind,
+        theme: settings.theme,
+        taskTitle,
+        agentDriving: shell.layout.agentDriving,
+        automationMode: runAutomation,
+        agentTask,
+        todos: agentTodos,
+        companions: settings.companions,
+        activeCompanionId: settings.activeCompanionId,
+        workspaceFiles: lastWorkspaceFiles,
+        extraMcpServers: settings.extraMcpServers,
+        routines: settings.routines,
+        meetingActive: meetingStartedAt > 0,
+        shields: {
+          mode: settings.shields.mode,
+          enabled: page ? shields.hostEnabled(page.url) : true,
+          stats: shields.getStats()
+        },
+        connection: lastConnection
       })
       broadcast(shell, 'tabs:updated', shell.tabs.list())
       broadcast(shell, 'layout:updated', {
         companionOpen: shell.layout.companionOpen,
         companionWidth: shell.layout.companionWidth,
-        kind: shell.kind
+        kind: shell.kind,
+        agentDriving: shell.layout.agentDriving,
+        theme: settings.theme
       })
       broadcast(shell, 'shields:stats', shields.getStats())
       broadcast(shell, 'zoom:updated', settings.zoomFactor)
     }
 
+    const scheduleChatPush = (): void => {
+      if (chatPushTimer) return
+      chatPushTimer = setTimeout(() => {
+        chatPushTimer = null
+        void pushState(false)
+      }, 50)
+    }
+    notifyTask = scheduleChatPush
+
     const attachBrain = (provider: BrainProvider): void => {
       provider.onEvent((event: AcpEvent) => {
+        let skipPush = false
+        let flushNow = false
         if (event.type === 'chunk') {
           statusChip = ''
           const last = messages[messages.length - 1]
           if (last?.role === 'assistant' && last.streaming) last.content += event.text
-          else messages.push({ id: randomId(), role: 'assistant', content: event.text, streaming: true })
+          else messages.push({ id: randomId(), role: 'assistant', content: event.text, streaming: true, createdAt: Date.now() })
         } else if (event.type === 'tool') {
           const chip = humanStatus(event)
           if (chip) {
@@ -477,8 +866,9 @@ export async function boot(): Promise<void> {
           }
         } else if (event.type === 'error') {
           const msg = event.message.replace(/\/Users\/[^\s]+|\/home\/[^\s]+|C:\\[^\s]+/g, 'Cursor CLI')
-          messages.push({ id: randomId(), role: 'system', content: msg })
+          messages.push({ id: randomId(), role: 'system', content: msg, createdAt: Date.now() })
           finishTaskSteps(false)
+          flushNow = true
         } else if (event.type === 'done') {
           const last = messages[messages.length - 1]
           if (last) last.streaming = false
@@ -489,28 +879,54 @@ export async function boot(): Promise<void> {
           statusChip = ''
           finishTaskSteps(true)
           shell.tabs.detachDebugger()
+          shell.layout.setAgentDriving(false)
+          restackShell(shell)
+          skipPush = true
           void persistChat()
-          void drainQueue()
+            .then(() => pushState(false))
+            .then(() => drainQueue())
         } else if (event.type === 'permission') {
-          broadcast(shell, 'acp:permission', event)
+          const decision = acpPermissionDecision(event.payload)
+          if (decision === 'allow-always' && provider.respondPermission) {
+            provider.respondPermission(event.requestId, 'allow-always')
+            skipPush = true
+          } else {
+            broadcast(shell, 'acp:permission', {
+              requestId: event.requestId,
+              summary: acpPermissionSummary(event.payload),
+              payload: event.payload
+            })
+            flushNow = true
+          }
         } else if (event.type === 'ask_question') {
           shell.layout.setOpen(true)
           pushTaskStep('Waiting for your answer…')
           broadcast(shell, 'acp:ask_question', event)
+          flushNow = true
         } else if (event.type === 'create_plan') {
           shell.layout.setOpen(true)
-          pushTaskStep('Plan ready — review it')
+          pushTaskStep('Plan ready - review it')
           broadcast(shell, 'acp:create_plan', event)
+          flushNow = true
         } else if (event.type === 'status') {
           const chip = humanStatus(event)
           if (chip) {
             statusChip = chip
             pushTaskStep(chip)
           }
+        } else if (event.type === 'thought') {
+          const t = event.text.trim().replace(/\s+/g, ' ')
+          if (t) pushTaskStep(t.slice(0, 160), 'thought')
         } else if (event.type === 'todos') {
-          pushTaskStep('Updating tasks…')
+          agentTodos = parseTodos(event.todos)
+          if (agentTodos.length) {
+            const next = agentTodos.find((t) => t.status !== 'completed' && t.status !== 'done')
+            pushTaskStep(next ? next.content : 'Todos updated', 'todo')
+          }
         }
-        void pushState()
+        if (skipPush) return
+        if (flushNow) void pushState(false)
+        else scheduleChatPush()
       })
     }
 
@@ -529,7 +945,13 @@ export async function boot(): Promise<void> {
       }
       brain = createBrain(
         { ...settings.brain, acpBinary: binary || settings.brain.acpBinary },
-        { cwd: app.getPath('home'), backend, mcpStdio }
+        {
+          cwd: app.getPath('home'),
+          backend,
+          mcpStdio,
+          extraMcpServers: settings.extraMcpServers,
+          memoryIndex: await durable.index()
+        }
       )
       attachBrain(brain)
       try {
@@ -543,7 +965,13 @@ export async function boot(): Promise<void> {
         if (settings.brain.kind !== 'openai-compatible') {
           brain = createBrain(
             { ...settings.brain, kind: 'openai-compatible' },
-            { cwd: app.getPath('home'), backend, mcpStdio }
+            {
+              cwd: app.getPath('home'),
+              backend,
+              mcpStdio,
+              extraMcpServers: settings.extraMcpServers,
+              memoryIndex: await durable.index()
+            }
           )
           attachBrain(brain)
           await brain.connect()
@@ -554,14 +982,54 @@ export async function boot(): Promise<void> {
 
     shell.tabs.on('updated', () => {
       broadcast(shell, 'tabs:updated', shell.tabs.list())
-      void pushState()
+      persistNormalSession(shell)
+      scheduleChatPush()
+    })
+    shell.tabs.on('visit', (payload: { url: string; title: string }) => {
+      if (shell.kind === 'normal') void visits.record(payload.url, payload.title)
+    })
+    shell.tabs.on('found-in-page', (result) => {
+      broadcast(shell, 'find:result', result)
+    })
+    shell.tabs.on('page-ready', (payload: { url: string; title: string }) => {
+      if (shell.kind !== 'normal') return
+      void (async () => {
+        const wc = shell.tabs.activeWebContents()
+        if (!wc || wc.isDestroyed()) return
+        try {
+          const scan = (await wc.executeJavaScript(LOGIN_SCAN)) as {
+            hasLogin?: boolean
+            username?: string
+            hasPasswordValue?: boolean
+          }
+          if (!scan?.hasLogin) return
+          const saved = await passwords.findForUrl(payload.url)
+          if (saved.length) {
+            broadcast(shell, 'passwords:offer', { kind: 'fill', url: payload.url, entries: saved.map((s) => ({ id: s.id, username: s.username })) })
+          } else if (scan.hasPasswordValue) {
+            broadcast(shell, 'passwords:offer', { kind: 'save', url: payload.url, username: scan.username || '' })
+          }
+        } catch {
+          /* ignore */
+        }
+      })()
     })
 
     shell.window.on('closed', async () => {
+      if (shell.kind === 'normal') {
+        const snap = shell.tabs.snapshot()
+        const only = snap.length <= 1
+        await saveSessionNow({
+          tabs: snap.filter((t) => shouldPersistUrl(t.url, only)),
+          closed: shell.tabs.closed
+        })
+      }
       shell.tabs.dispose()
       const i = windows.indexOf(shell)
       if (i >= 0) windows.splice(i, 1)
       await brain?.disconnect()
+      for (const s of subagents) await s.disconnect()
+      subagents.splice(0, subagents.length)
       if (!windows.length) await http?.close()
     })
 
@@ -592,6 +1060,12 @@ export async function boot(): Promise<void> {
       setMode: (m: typeof mode) => {
         mode = m
       },
+      get automationMode() {
+        return runAutomation
+      },
+      setAutomationMode: (m: AutomationMode) => {
+        runAutomation = m
+      },
       messages,
       backend,
       approvals,
@@ -606,6 +1080,8 @@ export async function boot(): Promise<void> {
       },
       failTask: () => {
         finishTaskSteps(false)
+        shell.layout.setAgentDriving(false)
+        restackShell(shell)
       },
       enqueueOrRun,
       clearQueue,
@@ -614,11 +1090,26 @@ export async function boot(): Promise<void> {
       drainQueue,
       get queue() {
         return promptQueue
+      },
+      setMeetingStarted: (n: number) => {
+        meetingStartedAt = n
       }
     }
 
     shell.tabs.setZoomFactor(settings.zoomFactor)
-    shell.tabs.create()
+    shell.tabs.setSearchEngine(settings.searchEngine, settings.searchEngineCustom)
+    const firstNormal = kind === 'normal' && windows.filter((w) => w.kind === 'normal').length === 1
+    if (firstNormal) {
+      const snap = await loadSession()
+      shell.tabs.closed = snap.closed
+      const only = snap.tabs.length <= 1
+      const tabs = snap.tabs.filter((t) => shouldPersistUrl(t.url, only))
+      if (tabs.length) shell.tabs.restore(tabs)
+      else shell.tabs.create()
+    } else {
+      shell.tabs.create()
+    }
+    for (const url of pendingOpenUrls.splice(0)) shell.tabs.create(url)
     const existing = await memory.list()
     if (existing[0]) await loadConversation(existing[0].id)
     else await startNewChat()
@@ -639,6 +1130,8 @@ export async function boot(): Promise<void> {
     setBusy: (v: boolean) => void
     mode: 'ask' | 'plan' | 'agent'
     setMode: (m: 'ask' | 'plan' | 'agent') => void
+    automationMode: AutomationMode
+    setAutomationMode: (m: AutomationMode) => void
     messages: ChatMsg[]
     backend: ElectronBrowserBackend
     approvals: ApprovalHub
@@ -650,12 +1143,14 @@ export async function boot(): Promise<void> {
       text: string
       attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
       mode?: 'ask' | 'plan' | 'agent'
+      automationMode?: AutomationMode
       taskLabel?: string
     }) => Promise<void>
     clearQueue: () => Promise<void>
     removeQueued: (queueId: string) => Promise<void>
     moveQueued: (queueId: string, direction: 'up' | 'down') => Promise<void>
     drainQueue: () => Promise<void>
+    setMeetingStarted: (n: number) => void
   }
 
   const ctx = (): Ctx => (focused() as Shell & { _ctx: Ctx })._ctx
@@ -680,7 +1175,310 @@ export async function boot(): Promise<void> {
     focused().tabs.closeAgentTabs()
     return focused().tabs.list()
   })
-  ipcMain.handle('tabs:openSettings', () => focused().tabs.openSettings())
+  ipcMain.handle('tabs:openSettings', (_e, section?: string) => focused().tabs.openSettings(section))
+  ipcMain.handle('tabs:openTable', (_e, file: string) => focused().tabs.openTable(file))
+  ipcMain.handle('tabs:openDeck', (_e, file: string) => focused().tabs.openDeck(file))
+  ipcMain.handle('tabs:findInPage', (_e, text: string, options?: { findNext?: boolean; forward?: boolean }) =>
+    focused().tabs.findInPage(text, options)
+  )
+  ipcMain.handle('tabs:stopFindInPage', () => focused().tabs.stopFindInPage())
+  ipcMain.handle('tabs:print', () => focused().tabs.print())
+  ipcMain.handle('tabs:pin', (_e, id: string) => focused().tabs.pin(id))
+  ipcMain.handle('tabs:mute', (_e, id: string) => focused().tabs.mute(id))
+  ipcMain.handle('tabs:duplicate', (_e, id: string) => focused().tabs.duplicate(id))
+  ipcMain.handle('tabs:reopen', () => focused().tabs.reopenClosed())
+  ipcMain.handle('tabs:tabMenu', (_e, id: string) => focused().tabs.showTabMenu(id))
+  ipcMain.handle('tabs:home', () => focused().tabs.home())
+
+  ipcMain.handle('bookmarks:list', () => bookmarks.list())
+  ipcMain.handle('bookmarks:folders', () => bookmarks.folders())
+  ipcMain.handle('bookmarks:add', (_e, input: { title: string; url: string; folder?: string }) => bookmarks.add(input))
+  ipcMain.handle('bookmarks:remove', (_e, id: string) => bookmarks.remove(id))
+  ipcMain.handle('bookmarks:toggle', async (_e, input: { title: string; url: string; folder?: string }) => {
+    const existing = await bookmarks.findByUrl(input.url)
+    if (existing) {
+      await bookmarks.remove(existing.id)
+      return { bookmarked: false }
+    }
+    await bookmarks.add(input)
+    return { bookmarked: true }
+  })
+  ipcMain.handle('bookmarks:move', (_e, id: string, folder: string) => bookmarks.move(id, folder))
+  ipcMain.handle('bookmarks:renameFolder', (_e, from: string, to: string) => bookmarks.renameFolder(from, to))
+  ipcMain.handle('visits:list', (_e, q?: string) => (q ? visits.query({ q }) : visits.list()))
+  ipcMain.handle('visits:clear', () => visits.clear())
+  ipcMain.handle('visits:delete', (_e, id: string) => visits.remove(id))
+  ipcMain.handle('visits:clearSince', (_e, since: number) => visits.clearSince(since))
+  ipcMain.handle('omnibox:suggest', async (_e, q: string) => {
+    const [b, v] = await Promise.all([bookmarks.suggest(q, 6), visits.suggest(q, 6)])
+    return { bookmarks: b, visits: v }
+  })
+  ipcMain.handle('downloads:show', (_e, path: string) => showDownload(path))
+  ipcMain.handle('downloads:retry', (_e, url: string) => focused().tabs.create(url))
+  ipcMain.handle('downloads:list', () => downloadsLog.list())
+  ipcMain.handle('downloads:pause', (_e, id: string) => pauseDownload(id))
+  ipcMain.handle('downloads:resume', (_e, id: string) => resumeDownload(id))
+  ipcMain.handle('downloads:cancel', (_e, id: string) => cancelDownload(id))
+  ipcMain.handle('downloads:clear', () => downloadsLog.clear())
+
+  ipcMain.handle('passwords:list', () => passwords.list())
+  ipcMain.handle('passwords:save', (_e, input: { url: string; username: string; password: string }) =>
+    passwords.save(input)
+  )
+  ipcMain.handle('passwords:remove', (_e, id: string) => passwords.remove(id))
+  ipcMain.handle('passwords:fill', async (_e, id: string) => {
+    const sh = focused()
+    const page = sh.tabs.getActive()
+    if (!page) return false
+    const all = await passwords.findForUrl(page.url)
+    const row = all.find((r) => r.id === id)
+    const wc = sh.tabs.activeWebContents()
+    if (!row || !wc) return false
+    await wc.executeJavaScript(loginFillScript(row.username, row.password), true)
+    return true
+  })
+  ipcMain.handle('passwords:capture', async () => {
+    const sh = focused()
+    const wc = sh.tabs.activeWebContents()
+    const page = sh.tabs.getActive()
+    if (!wc || !page) return false
+    const creds = (await wc.executeJavaScript(LOGIN_CAPTURE, true)) as { username?: string; password?: string }
+    if (!creds?.password) return false
+    await passwords.save({ url: page.url, username: creds.username || '', password: creds.password })
+    return true
+  })
+  ipcMain.handle('passwords:dismiss', () => true)
+  ipcMain.handle('passwords:reveal', async (_e, id: string) => {
+    const secret = await passwords.reveal(id)
+    clipboard.writeText(secret)
+    return secret
+  })
+  ipcMain.handle('passwords:generate', () => passwords.generate())
+  ipcMain.handle('passwords:importCsv', async () => {
+    const file = await pickTextFile('Import password CSV', ['csv', 'txt'])
+    if (!file) return 0
+    const { readFile } = await import('node:fs/promises')
+    const text = await readFile(file, 'utf8')
+    return passwords.importCsv(text)
+  })
+  ipcMain.handle('privacy:clear', async (_e, opts: { visits?: boolean; cache?: boolean; cookies?: boolean; passwords?: boolean; downloads?: boolean }) => {
+    const sh = focused()
+    const sess = sh.kind === 'normal' ? sh.session : browsingSession()
+    if (opts.visits) await visits.clear()
+    if (opts.downloads) await downloadsLog.clear()
+    if (opts.passwords) {
+      for (const row of await passwords.list()) await passwords.remove(row.id)
+    }
+    if (opts.cache) await sess.clearCache()
+    if (opts.cookies) await sess.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb'] })
+    return true
+  })
+  ipcMain.handle('privacy:clearSiteCookies', async () => {
+    const sh = focused()
+    const page = sh.tabs.getActive()
+    if (!page) return 0
+    let host = ''
+    try {
+      host = new URL(page.url).hostname
+    } catch {
+      return 0
+    }
+    const cookies = await sh.session.cookies.get({ domain: host })
+    for (const c of cookies) {
+      const url = `${c.secure ? 'https' : 'http'}://${(c.domain || host).replace(/^\./, '')}${c.path || '/'}`
+      try {
+        await sh.session.cookies.remove(url, c.name)
+      } catch {
+        /* ignore */
+      }
+    }
+    return cookies.length
+  })
+  ipcMain.handle('app:setDefaultBrowser', async () => {
+    const okHttp = app.setAsDefaultProtocolClient('http')
+    const okHttps = app.setAsDefaultProtocolClient('https')
+    return okHttp && okHttps
+  })
+  ipcMain.handle('app:checkUpdates', async () => {
+    const res = await fetch('https://api.github.com/repos/blockintelligence/jackfruitbrowser/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'JackfruitBrowser' }
+    })
+    if (!res.ok) return { error: `GitHub ${res.status}` }
+    const json = (await res.json()) as { tag_name?: string; html_url?: string; name?: string }
+    return { tag: json.tag_name || json.name, url: json.html_url }
+  })
+  ipcMain.handle('app:openUrl', (_e, url: string) => {
+    if (/^https?:/i.test(url)) void shell.openExternal(url)
+  })
+
+  ipcMain.handle('workspace:list', () => workspace.list())
+  ipcMain.handle('workspace:read', (_e, path: string) => workspace.read(path))
+  ipcMain.handle('workspace:open', (_e, path: string) => {
+    if (path.endsWith('.csv')) focused().tabs.openTable(path)
+    else if (path.endsWith('.md')) focused().tabs.openDeck(path)
+    else void workspace.openExternal(path)
+    return true
+  })
+  ipcMain.handle('workspace:reveal', async (_e, path: string) => {
+    showDownload(workspace.abs(path))
+    return true
+  })
+  ipcMain.handle('memory:list', () => durable.list())
+  ipcMain.handle('memory:read', (_e, path: string) => durable.read(path))
+
+  ipcMain.handle('routines:list', () => settings.routines)
+  ipcMain.handle('routines:save', async (_e, routine: AppSettings['routines'][number]) => {
+    const idx = settings.routines.findIndex((r) => r.id === routine.id)
+    if (idx >= 0) settings.routines[idx] = routine
+    else settings.routines.push(routine)
+    await saveSettings(settings)
+    return settings.routines
+  })
+  ipcMain.handle('routines:delete', async (_e, id: string) => {
+    settings.routines = settings.routines.filter((r) => r.id !== id)
+    await saveSettings(settings)
+    return settings.routines
+  })
+
+  ipcMain.handle('companions:list', () => ({
+    companions: settings.companions,
+    activeCompanionId: settings.activeCompanionId
+  }))
+  ipcMain.handle('companions:create', async (_e, name: string) => {
+    const id = randomUUID()
+    const profile = {
+      id,
+      name: name.trim() || 'Companion',
+      skills: settings.skills.map((s) => ({ ...s }))
+    }
+    settings.companions.push(profile)
+    await saveSettings(settings)
+    return settings.companions
+  })
+  ipcMain.handle('companions:switch', async (_e, id: string) => {
+    const next = settings.companions.find((c) => c.id === id)
+    if (!next) return settings.activeCompanionId
+    const current = settings.companions.find((c) => c.id === settings.activeCompanionId)
+    if (current) current.skills = settings.skills
+    settings.activeCompanionId = next.id
+    settings.skills = next.skills?.length ? next.skills : settings.skills
+    durable = DurableMemory.forCompanion(next.id)
+    await durable.ensure()
+    await saveSettings(settings)
+    await ctx().connectBrain()
+    await ctx().startNewChat()
+    return next.id
+  })
+
+  ipcMain.handle('mcpServers:list', () => settings.extraMcpServers)
+  ipcMain.handle('mcpServers:save', async (_e, servers: ExtraMcpServer[]) => {
+    settings.extraMcpServers = Array.isArray(servers) ? servers : []
+    await saveSettings(settings)
+    if (ctx().brain) await ctx().connectBrain()
+    return settings.extraMcpServers
+  })
+
+  ipcMain.handle('import:browsers', async () => {
+    const result = await importFromBrowsers({
+      bookmarks,
+      visits,
+      session: focused().kind === 'normal' ? focused().session : undefined
+    })
+    await ctx().pushState()
+    return result
+  })
+  ipcMain.handle('import:file', async () => {
+    const file = await pickImportFile()
+    if (!file) return { bookmarks: 0, visits: 0, cookies: 0, warnings: ['Cancelled'] }
+    const result = await importFromBrowsers({ bookmarks, visits, filePath: file })
+    await ctx().pushState()
+    return result
+  })
+  ipcMain.handle('import:cookiesTxt', async () => {
+    const file = await pickTextFile('Import Netscape cookies.txt', ['txt', 'cookies'])
+    if (!file) return { cookies: 0, warnings: ['Cancelled'] }
+    const sh = focused()
+    const n = await importNetscapeCookies(sh.kind === 'normal' ? sh.session : browsingSession(), file)
+    return { cookies: n, warnings: n ? [] : ['No cookies imported'] }
+  })
+
+  ipcMain.handle('extensions:list', () => listLoadedExtensions())
+  ipcMain.handle('extensions:load', async () => {
+    const rec = await loadUnpackedExtension(focused().session)
+    if (rec && !settings.extensionPaths.includes(rec.path)) {
+      settings.extensionPaths.push(rec.path)
+      await saveSettings(settings)
+    }
+    return rec
+  })
+  ipcMain.handle('extensions:loadChrome', async () => {
+    const dir = await pickChromeExtensionDir()
+    if (!dir) return null
+    const rec = await loadUnpackedExtension(focused().session, dir)
+    if (rec && !settings.extensionPaths.includes(rec.path)) {
+      settings.extensionPaths.push(rec.path)
+      await saveSettings(settings)
+    }
+    return rec
+  })
+  ipcMain.handle('extensions:unload', async (_e, id: string) => {
+    await unloadExtension(focused().session, id)
+    return listLoadedExtensions()
+  })
+
+  ipcMain.handle('meetings:start', async () => {
+    const startedAt = Date.now()
+    ctx().setMeetingStarted(startedAt)
+    await ctx().pushState()
+    return startedAt
+  })
+  ipcMain.handle(
+    'meetings:stop',
+    async (
+      _e,
+      payload: { transcript: string; title?: string; startedAt: number; audioBase64?: string }
+    ) => {
+      let audioPath: string | undefined
+      if (payload.audioBase64) {
+        const stamp = new Date(payload.startedAt).toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        audioPath = await workspace.writeBuffer(
+          `meetings/${stamp}.webm`,
+          Buffer.from(payload.audioBase64, 'base64')
+        )
+      }
+      const path = await writeMeetingNote(workspace, { ...payload, audioPath })
+      ctx().setMeetingStarted(0)
+      await ctx().pushState()
+      return path
+    }
+  )
+
+  ipcMain.handle('hud:takeOver', async () => {
+    const c = ctx()
+    await c.brain?.cancel()
+    c.setBusy(false)
+    c.failTask()
+    focused().tabs.detachDebugger()
+    focused().layout.setAgentDriving(false)
+    restackShell(focused())
+    await c.pushState()
+  })
+  ipcMain.handle('hud:openJack', async () => {
+    focused().layout.setOpen(true)
+    await ctx().pushState()
+  })
+  ipcMain.handle('hud:stop', async () => {
+    const c = ctx()
+    await c.brain?.cancel()
+    c.setBusy(false)
+    c.setStatusChip('')
+    c.failTask()
+    focused().tabs.detachDebugger()
+    focused().layout.setAgentDriving(false)
+    restackShell(focused())
+    await c.pushState()
+    await c.drainQueue()
+  })
 
   ipcMain.handle('history:list', () => memory.list())
   ipcMain.handle('history:open', async (_e, id: string) => {
@@ -732,11 +1530,29 @@ export async function boot(): Promise<void> {
     broadcast(shell, 'layout:updated', {
       companionOpen: shell.layout.companionOpen,
       companionWidth: shell.layout.companionWidth,
-      kind: shell.kind
+      kind: shell.kind,
+      agentDriving: shell.layout.agentDriving,
+      theme: settings.theme
     })
     return next
   })
   ipcMain.handle('layout:getCompanionWidth', () => focused().layout.companionWidth)
+  ipcMain.handle('layout:setChromeOverlay', (_e, open: boolean) => {
+    const shell = focused()
+    const next = shell.layout.setChromeOverlay(open)
+    restackShell(shell)
+    return next
+  })
+  ipcMain.handle('layout:setHudExpanded', (_e, open: boolean) => {
+    const shell = focused()
+    const next = shell.layout.setHudExpanded(open)
+    restackShell(shell)
+    return next
+  })
+  ipcMain.handle('layout:focusChrome', () => {
+    const shell = focused()
+    if (!shell.chrome.webContents.isDestroyed()) shell.chrome.webContents.focus()
+  })
 
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', async (_e, next: AppSettings['brain']) => {
@@ -744,6 +1560,32 @@ export async function boot(): Promise<void> {
     await saveSettings(settings)
     await ctx().pushState()
     return settings
+  })
+  ipcMain.handle('settings:patch', async (_e, patch: Partial<AppSettings>) => {
+    if (patch.theme === 'light' || patch.theme === 'dark') {
+      settings.theme = patch.theme
+      broadcastTheme()
+    }
+    if (patch.searchEngine === 'google' || patch.searchEngine === 'ddg' || patch.searchEngine === 'bing' || patch.searchEngine === 'custom') {
+      settings.searchEngine = patch.searchEngine
+    }
+    if (typeof patch.searchEngineCustom === 'string') settings.searchEngineCustom = patch.searchEngineCustom
+    if (patch.automationDefault === 'permissioned' || patch.automationDefault === 'complete') {
+      settings.automationDefault = patch.automationDefault
+      ctx().setAutomationMode(patch.automationDefault)
+    }
+    if (patch.automationHosts && typeof patch.automationHosts === 'object') {
+      settings.automationHosts = { ...settings.automationHosts, ...patch.automationHosts }
+    }
+    for (const w of windows) w.tabs.setSearchEngine(settings.searchEngine, settings.searchEngineCustom)
+    await saveSettings(settings)
+    await ctx().pushState()
+    return {
+      theme: settings.theme,
+      searchEngine: settings.searchEngine,
+      automationDefault: settings.automationDefault,
+      automationHosts: settings.automationHosts
+    }
   })
 
   ipcMain.handle('companion:state', async () => {
@@ -756,6 +1598,14 @@ export async function boot(): Promise<void> {
     c.setMode(next)
     void c.brain?.setMode(next)
     void c.pushState()
+  })
+  ipcMain.handle('companion:setAutomationMode', async (_e, next: AutomationMode) => {
+    if (next !== 'complete' && next !== 'permissioned') return
+    settings.automationDefault = next
+    const c = ctx()
+    c.setAutomationMode(next)
+    await saveSettings(settings)
+    await c.pushState()
   })
   ipcMain.handle('companion:setModel', async (_e, model: string) => {
     settings.brain.acpModel = model || 'auto'
@@ -803,11 +1653,16 @@ export async function boot(): Promise<void> {
         | {
             text?: string
             attachments?: Array<{ mimeType?: string; data?: string; name?: string; dataUrl?: string }>
+            automationMode?: AutomationMode
           }
     ) => {
       const text = typeof payload === 'string' ? payload : payload?.text || ''
       const attachments = typeof payload === 'string' ? undefined : payload?.attachments
-      await ctx().enqueueOrRun({ text, attachments })
+      const automationMode = typeof payload === 'string' ? undefined : payload?.automationMode
+      if (automationMode === 'complete' || automationMode === 'permissioned') {
+        ctx().setAutomationMode(automationMode)
+      }
+      await ctx().enqueueOrRun({ text, attachments, automationMode })
     }
   )
   ipcMain.handle('companion:skill', async (_e, skill: string | { id?: string; prompt?: string }) => {
@@ -819,10 +1674,16 @@ export async function boot(): Promise<void> {
       (typeof skill === 'string' ? skill : '')
     if (!text.trim()) return
     const skillId = typeof skill === 'string' ? skill : skill.id
+    if (skillId === 'page-watch') {
+      const url = focused().tabs.getActive()?.url
+      const msg = await watchPage(url, 'Page watch')
+      ctx().messages.push({ id: randomId(), role: 'system', content: msg })
+      await ctx().pushState()
+    }
     await ctx().enqueueOrRun({
       text,
-      mode: skillId === 'summarize' || skillId === 'explain' ? 'ask' : undefined,
-      taskLabel: 'Running skill…'
+      mode: skillId === 'briefing' || skillId === 'explain' || skillId === 'summarize' ? 'ask' : 'agent',
+      taskLabel: skillId === 'linkedin-research' ? 'LinkedIn research…' : 'Running skill…'
     })
   })
   ipcMain.handle('companion:queueClear', () => ctx().clearQueue())
@@ -936,6 +1797,16 @@ export async function boot(): Promise<void> {
             click: () => void openWindow('tor')
           },
           {
+            label: 'Reopen Closed Tab',
+            accelerator: 'CmdOrCtrl+Shift+T',
+            click: () => focused()?.tabs.reopenClosed()
+          },
+          {
+            label: 'Print…',
+            accelerator: 'CmdOrCtrl+P',
+            click: () => focused()?.tabs.print()
+          },
+          {
             label: 'Close Tab',
             accelerator: 'CmdOrCtrl+W',
             click: () => {
@@ -957,7 +1828,24 @@ export async function boot(): Promise<void> {
           { type: 'separator' },
           { role: 'cut' },
           { role: 'copy' },
-          { role: 'paste' }
+          { role: 'paste' },
+          { type: 'separator' },
+          {
+            label: 'Find',
+            accelerator: 'CmdOrCtrl+F',
+            click: () => {
+              const sh = focused()
+              if (sh) broadcast(sh, 'chrome:find', null)
+            }
+          },
+          {
+            label: 'Bookmark this page',
+            accelerator: 'CmdOrCtrl+D',
+            click: () => {
+              const sh = focused()
+              if (sh) broadcast(sh, 'chrome:bookmark', null)
+            }
+          }
         ]
       },
       {
@@ -996,7 +1884,27 @@ export async function boot(): Promise<void> {
         label: 'Go',
         submenu: [
           { label: 'Back', accelerator: 'CmdOrCtrl+[', click: () => focused()?.tabs.back() },
-          { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => focused()?.tabs.forward() }
+          { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => focused()?.tabs.forward() },
+          { label: 'Home', accelerator: 'Alt+Home', click: () => focused()?.tabs.home() },
+          { type: 'separator' },
+          {
+            label: 'Bookmarks',
+            click: () => {
+              const sh = focused()
+              if (sh) {
+                sh.tabs.openSettings('bookmarks')
+              }
+            }
+          },
+          {
+            label: 'History',
+            accelerator: 'CmdOrCtrl+Y',
+            click: () => focused()?.tabs.openSettings('visits')
+          },
+          {
+            label: 'Downloads',
+            click: () => focused()?.tabs.openSettings('downloads')
+          }
         ]
       }
     ])
@@ -1007,10 +1915,63 @@ export async function boot(): Promise<void> {
       const sh = focused()
       if (sh) broadcast(sh, 'chrome:focusOmnibox', null)
     })
+    globalShortcut.register('CmdOrCtrl+F', () => {
+      const sh = focused()
+      if (sh) broadcast(sh, 'chrome:find', null)
+    })
+    globalShortcut.register('CmdOrCtrl+P', () => focused()?.tabs.print())
+    globalShortcut.register('CmdOrCtrl+D', () => {
+      const sh = focused()
+      if (sh) broadcast(sh, 'chrome:bookmark', null)
+    })
+    globalShortcut.register('CmdOrCtrl+Shift+T', () => focused()?.tabs.reopenClosed())
+    globalShortcut.register('CmdOrCtrl+Y', () => focused()?.tabs.openSettings('visits'))
   })
   app.on('browser-window-blur', () => globalShortcut.unregisterAll())
 
+  const persistSession = browsingSession()
+  if (settings.extensionPaths.length) {
+    try {
+      await restoreExtensions(persistSession, settings.extensionPaths)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const routines = new RoutineScheduler(
+    () => settings,
+    () => saveSettings(settings),
+    (alert) => {
+      const sh = focused()
+      if (sh) {
+        broadcast(sh, 'routines:alert', alert)
+        sh.tabs.create(alert.url)
+      }
+    },
+    snapshotWatch
+  )
+  routines.start()
+
+  const openIncoming = (url: string): void => {
+    if (!url) return
+    const sh = windows.find((w) => w.kind === 'normal')
+    if (sh) sh.tabs.create(url)
+    else pendingOpenUrls.push(url)
+  }
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    openIncoming(url)
+  })
+  app.on('open-file', (event, file) => {
+    event.preventDefault()
+    openIncoming(file.startsWith('/') || file.includes(':\\') ? `file://${file}` : file)
+  })
+  for (const arg of process.argv.slice(1)) {
+    if (/^https?:/i.test(arg) || arg.endsWith('.html')) pendingOpenUrls.push(arg)
+  }
+
   await openWindow('normal')
+  broadcastTheme()
 }
 
 function safeHost(url: string): string {

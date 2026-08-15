@@ -10,13 +10,15 @@ export function ShieldsPopover({
   view,
   onClose,
   onToggle,
-  onMode
+  onMode,
+  onClearCookies
 }: {
   open: boolean
   view: ShieldsView
   onClose: () => void
   onToggle: (enabled: boolean) => void
   onMode: (mode: 'standard' | 'aggressive') => void
+  onClearCookies?: () => void
 }) {
   if (!open) return null
   return (
@@ -72,6 +74,13 @@ export function ShieldsPopover({
       <p className="mt-2 text-[11px] leading-relaxed text-[var(--muted)]">
         Use Standard for Google / LinkedIn sign-in. Aggressive blocks more third-party scripts.
       </p>
+      <button
+        type="button"
+        className="mt-2 w-full rounded-full px-3 py-1.5 text-[11px] text-[var(--muted)] ring-1 ring-[var(--line)] hover:text-[var(--text)]"
+        onClick={() => onClearCookies?.()}
+      >
+        Clear cookies for this site
+      </button>
     </div>
   )
 }

@@ -5,7 +5,7 @@
 <h1 align="center">Jackfruit Browser</h1>
 
 <p align="center">
-  <strong>An agentic desktop browser</strong> — chat in the sidebar, act on the tabs you see,<br />
+  <strong>An agentic desktop browser</strong> - chat in the sidebar, act on the tabs you see,<br />
   powered by your existing <a href="https://cursor.com">Cursor</a> subscription.
 </p>
 
@@ -22,7 +22,7 @@
 
 ## Why Jackfruit?
 
-Most “AI browsers” bolt a chat panel onto a remote agent. Jackfruit keeps **you** in control of a real Chromium shell while **Jack** (the companion) drives the *same live tabs* through CDP and MCP — with Cursor CLI ACP as the default brain.
+Most “AI browsers” bolt a chat panel onto a remote agent. Jackfruit keeps **you** in control of a real Chromium shell while **Jack** (the companion) drives the *same live tabs* through CDP and MCP - with Cursor CLI ACP as the default brain.
 
 | You get | Instead of |
 | --- | --- |
@@ -102,20 +102,20 @@ MCP listens on `127.0.0.1` only. The bearer token is rotated every launch.
 
 ## Features
 
-- **Jack companion** — modes, models, skills, task progress, plan accept/reject, ask-questions cards
-- **Message queue** — enqueue while busy; reorder, clear, or stop and continue — Cursor-familiar UX
-- **Image attachments** — paste, drop, or attach; sent as ACP image content blocks when supported
-- **Live tab groups** — Jack’s tabs stay grouped and visible while he works
-- **Shields** — tracking protection with per-host controls
-- **Chat history** — local conversations that survive tab closes
-- **Privacy windows** — private and Tor-ready sessions
+- **Jack companion** - modes, models, skills, task progress, plan accept/reject, ask-questions cards
+- **Message queue** - enqueue while busy; reorder, clear, or stop and continue - Cursor-familiar UX
+- **Image attachments** - paste, drop, or attach; sent as ACP image content blocks when supported
+- **Live tab groups** - Jack’s tabs stay grouped and visible while he works
+- **Shields** - tracking protection with per-host controls
+- **Chat history** - local conversations that survive tab closes
+- **Privacy windows** - private and Tor-ready sessions
 
 ---
 
 ## Repository layout
 
 ```
-apps/desktop          Electron shell — tabs, omnibox, companion, Shields
+apps/desktop          Electron shell - tabs, omnibox, companion, Shields
 packages/actuator     CDP accessibility snapshot and actions
 packages/mcp-server   MCP tools + HTTP / stdio transports
 packages/acp-host     Cursor CLI detection and ACP client
@@ -150,12 +150,12 @@ pnpm --filter @jackfruit/desktop pack:linux
 </p>
 
 <p align="center">
-  <em>Green spiked rind · golden yellow flesh</em> — geometric mark in<br />
+  <em>Green spiked rind · golden yellow flesh</em> - geometric mark in<br />
   <code>apps/desktop/resources/branding/</code> and <code>docs/assets/</code>.
 </p>
 
 ---
 
 <p align="center">
-  <sub>Built for people who already live in Cursor — and want that brain in a real browser.</sub>
+  <sub>Built for people who already live in Cursor - and want that brain in a real browser.</sub>
 </p>

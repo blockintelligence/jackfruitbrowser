@@ -4,6 +4,7 @@ import {
   type ApprovalCard,
   type ChatMessage,
   type CompanionMode,
+  type CompanionProps,
   type ConnectionState,
   type HistoryItem,
   type JackMood,
@@ -96,14 +97,14 @@ export function JackDrawer({
       setPlan({ requestId: p.requestId, ...p.payload })
     })
     const offPerm = window.jackfruit.on('acp:permission', (payload) => {
-      const p = payload as { requestId: number }
+      const p = payload as { requestId: number; summary?: string }
       setApprovals((prev) => [
         ...prev,
         {
           id: `acp:${p.requestId}`,
           tool: 'cursor-agent',
-          summary: 'Jack wants to take an action on this page. Allow this step?',
-          destructive: false
+          summary: p.summary || 'Jack wants to run a sensitive action. Allow this step?',
+          destructive: true
         }
       ])
     })
@@ -183,8 +184,10 @@ export function JackDrawer({
 
   return (
     <aside
-      className="relative h-full shrink-0 border-l border-[var(--line)] bg-[var(--bark)]"
+      className="relative h-full shrink-0 overflow-hidden border-l border-[var(--line)] bg-[var(--bark)] [overscroll-behavior:contain]"
       style={{ width }}
+      onPointerEnter={() => void window.jackfruit.layout.focusChrome()}
+      onWheel={() => void window.jackfruit.layout.focusChrome()}
     >
       <div
         role="separator"
@@ -214,15 +217,28 @@ export function JackDrawer({
         settings={settings}
         skills={state?.skills ?? []}
         taskSteps={state?.taskSteps ?? []}
+        todos={(state as CompanionState & { todos?: Array<{ id: string; content: string; status: string }> }).todos}
+        taskTitle={(state as CompanionState & { taskTitle?: string }).taskTitle}
         queue={state?.queue ?? []}
         history={state?.history ?? []}
         conversationId={state?.conversationId}
         pageUrl={state?.page?.url ?? ''}
         pageTitle={state?.page?.title ?? ''}
+        workspaceFiles={(state as CompanionState & { workspaceFiles?: Array<{ path: string; name: string }> }).workspaceFiles}
+        companions={(state as CompanionState & { companions?: Array<{ id: string; name: string }> }).companions}
+        activeCompanionId={(state as CompanionState & { activeCompanionId?: string }).activeCompanionId}
+        extraMcpServers={(state as CompanionState & { extraMcpServers?: Array<{ name: string; command: string; args: string[] }> }).extraMcpServers}
+        meetingActive={Boolean((state as CompanionState & { meetingActive?: boolean }).meetingActive)}
         onSend={(payload) => void window.jackfruit.companion.send(payload)}
         onCancel={() => void window.jackfruit.companion.cancel()}
         onMode={(m) => void window.jackfruit.companion.setMode(m)}
         onModel={(m) => void window.jackfruit.companion.setModel(m)}
+        automationMode={
+          (state as CompanionState & { automationMode?: 'permissioned' | 'complete' }).automationMode ||
+          'permissioned'
+        }
+        agentTask={(state as CompanionState & { agentTask?: CompanionProps['agentTask'] }).agentTask}
+        onAutomationMode={(m) => void window.jackfruit.companion.setAutomationMode(m)}
         onRunSkill={(skill) => void window.jackfruit.companion.skill(skill)}
         onSaveSkill={(skill) => void window.jackfruit.skills.save(skill)}
         onDeleteSkill={(id) => void window.jackfruit.skills.delete(id)}
@@ -257,6 +273,12 @@ export function JackDrawer({
         onOpenChat={(id) => void window.jackfruit.companion.openChat(id)}
         onDeleteChat={(id) => void window.jackfruit.history.delete(id)}
         onOpenUrl={(url) => void window.jackfruit.tabs.create(url)}
+        onSwitchCompanion={(id) => void window.jackfruit.companions.switch(id)}
+        onCreateCompanion={(name) => void window.jackfruit.companions.create(name)}
+        onOpenWorkspaceFile={(path) => void window.jackfruit.workspace.open(path)}
+        onSaveMcpServers={(servers) => void window.jackfruit.mcpServers.save(servers)}
+        onStartMeeting={() => void window.jackfruit.meetings.start()}
+        onStopMeeting={(payload) => void window.jackfruit.meetings.stop(payload)}
       />
     </aside>
   )

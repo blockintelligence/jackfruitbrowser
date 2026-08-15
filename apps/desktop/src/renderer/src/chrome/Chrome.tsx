@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { JackMood } from '@jackfruit/companion-ui'
 import { JackMascot } from '../mascot/JackMascot'
+import { bindTheme } from '../theme'
 import { JackDrawer } from './JackDrawer'
 import { ShieldsPopover, type ShieldsView } from './ShieldsPopover'
 
@@ -13,9 +14,16 @@ interface Tab {
   canGoBack: boolean
   canGoForward: boolean
   agentGroup?: string
+  pinned?: boolean
+  muted?: boolean
 }
 
 type WindowKind = 'normal' | 'private' | 'tor'
+
+function raiseChromeOverlay(): void {
+  document.documentElement.dataset.chromeOverlay = '1'
+  void window.jackfruit.layout.setChromeOverlay(true)
+}
 
 export function Chrome() {
   const [tabs, setTabs] = useState<Tab[]>([])
@@ -35,23 +43,54 @@ export function Chrome() {
     host: '',
     stats: { blocked: 0, ads: 0, trackers: 0 }
   })
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findCount, setFindCount] = useState('')
+  const [bookmarkOpen, setBookmarkOpen] = useState(false)
+  const [bookmarked, setBookmarked] = useState(false)
+  const [bookmarkFolder, setBookmarkFolder] = useState('Bookmarks')
+  const [bookmarkFolders, setBookmarkFolders] = useState<string[]>(['Bookmarks'])
+  const [suggestions, setSuggestions] = useState<{
+    bookmarks: Array<{ id: string; title: string; url: string; folder: string }>
+    visits: Array<{ id: string; title: string; url: string }>
+  }>({ bookmarks: [], visits: [] })
+  const [downloads, setDownloads] = useState<
+    Array<{ id: string; filename: string; state: string; received: number; total: number; path?: string; url: string }>
+  >([])
+  const [agentDriving, setAgentDriving] = useState(false)
+  const [pwOffer, setPwOffer] = useState<{
+    kind: 'fill' | 'save'
+    url: string
+    username?: string
+    entries?: Array<{ id: string; username: string }>
+  } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const findRef = useRef<HTMLInputElement>(null)
   const active = tabs.find((t) => t.active)
   const jackTabs = tabs.filter((t) => t.agentGroup)
+  const showSuggestions =
+    omniboxFocused && (suggestions.bookmarks.length > 0 || suggestions.visits.length > 0)
+  const chromeOverlay = shieldsOpen || bookmarkOpen || findOpen || Boolean(pwOffer) || showSuggestions
 
   useEffect(() => {
+    const offTheme = bindTheme()
     void window.jackfruit.tabs.list().then(setTabs)
     void window.jackfruit.shields.get().then((v) => setShields(v as ShieldsView))
     void window.jackfruit.zoom.get().then((z) => typeof z === 'number' && setZoomFactor(z))
-    return window.jackfruit.on('tabs:updated', (list) => setTabs(list as Tab[]))
+    const offTabs = window.jackfruit.on('tabs:updated', (list) => setTabs(list as Tab[]))
+    return () => {
+      offTheme()
+      offTabs()
+    }
   }, [])
 
   useEffect(() => {
     const offLayout = window.jackfruit.on('layout:updated', (payload) => {
-      const p = payload as { companionOpen?: boolean; companionWidth?: number; kind?: WindowKind }
+      const p = payload as { companionOpen?: boolean; companionWidth?: number; kind?: WindowKind; agentDriving?: boolean }
       if (typeof p.companionOpen === 'boolean') setCompanionOpen(p.companionOpen)
       if (typeof p.companionWidth === 'number') setCompanionWidth(p.companionWidth)
       if (p.kind) setKind(p.kind)
+      if (typeof p.agentDriving === 'boolean') setAgentDriving(p.agentDriving)
     })
     const offShields = window.jackfruit.on('shields:stats', (stats) => {
       setShields((s) => ({ ...s, stats: stats as ShieldsView['stats'] }))
@@ -68,6 +107,7 @@ export function Chrome() {
         windowKind?: WindowKind
         shields?: Partial<ShieldsView>
         zoomFactor?: number
+        agentDriving?: boolean
       }
       setBusy(Boolean(p.busy))
       setStreaming(Boolean(p.messages?.at(-1)?.streaming))
@@ -76,6 +116,7 @@ export function Chrome() {
       if (p.windowKind) setKind(p.windowKind)
       if (p.shields) setShields((s) => ({ ...s, ...p.shields }))
       if (typeof p.zoomFactor === 'number') setZoomFactor(p.zoomFactor)
+      if (typeof p.agentDriving === 'boolean') setAgentDriving(p.agentDriving)
     })
     return () => {
       offLayout()
@@ -93,10 +134,114 @@ export function Chrome() {
   }, [])
 
   useEffect(() => {
+    const offFind = window.jackfruit.on('chrome:find', () => {
+      raiseChromeOverlay()
+      setFindOpen(true)
+      setTimeout(() => findRef.current?.focus(), 20)
+    })
+    const offBm = window.jackfruit.on('chrome:bookmark', () => {
+      raiseChromeOverlay()
+      setBookmarkOpen(true)
+    })
+    const offMenu = window.jackfruit.on('chrome:bookmarksMenu', () => {
+      raiseChromeOverlay()
+      setBookmarkOpen(true)
+    })
+    const offFound = window.jackfruit.on('find:result', (payload) => {
+      const r = payload as { activeMatchOrdinal?: number; matches?: number }
+      if (r.matches != null) setFindCount(`${r.activeMatchOrdinal || 0}/${r.matches}`)
+    })
+    const offDl = window.jackfruit.on('downloads:event', (payload) => {
+      const d = payload as {
+        id: string
+        filename: string
+        state: string
+        received: number
+        total: number
+        path?: string
+        url: string
+      }
+      setDownloads((prev) => {
+        const next = prev.filter((x) => x.id !== d.id)
+        next.unshift(d)
+        return next.slice(0, 6)
+      })
+    })
+    const offPw = window.jackfruit.on('passwords:offer', (payload) => {
+      raiseChromeOverlay()
+      setPwOffer(payload as { kind: 'fill' | 'save'; url: string; username?: string; entries?: Array<{ id: string; username: string }> })
+    })
+    return () => {
+      offFind()
+      offBm()
+      offMenu()
+      offFound()
+      offDl()
+      offPw()
+    }
+  }, [])
+
+  useEffect(() => {
     if (active && document.activeElement !== inputRef.current) {
       setDraft(omniboxFocused ? active.url : prettyUrl(active.url))
     }
   }, [active?.url, active?.id, omniboxFocused])
+
+  useEffect(() => {
+    if (!bookmarkOpen) return
+    void window.jackfruit.bookmarks.folders().then((rows) => {
+      if (Array.isArray(rows)) setBookmarkFolders(rows as string[])
+    })
+  }, [bookmarkOpen])
+
+  useEffect(() => {
+    if (!active?.url) {
+      setBookmarked(false)
+      return
+    }
+    void window.jackfruit.bookmarks.list().then((rows) => {
+      const list = rows as Array<{ url: string }>
+      setBookmarked(list.some((b) => b.url === active.url))
+    })
+  }, [active?.url])
+
+  useEffect(() => {
+    if (!omniboxFocused) {
+      setSuggestions({ bookmarks: [], visits: [] })
+      return
+    }
+    const q = draft.trim()
+    const t = setTimeout(() => {
+      void window.jackfruit.visits.suggest(q).then((payload) => {
+        const p = payload as typeof suggestions
+        setSuggestions({ bookmarks: p.bookmarks || [], visits: p.visits || [] })
+      })
+    }, 80)
+    return () => clearTimeout(t)
+  }, [draft, omniboxFocused])
+
+  useEffect(() => {
+    document.documentElement.dataset.chromeOverlay = chromeOverlay ? '1' : ''
+    void window.jackfruit.layout.setChromeOverlay(chromeOverlay)
+  }, [chromeOverlay])
+
+  useEffect(() => {
+    return () => {
+      document.documentElement.dataset.chromeOverlay = ''
+      void window.jackfruit.layout.setChromeOverlay(false)
+    }
+  }, [])
+
+  const dismissOverlays = (): void => {
+    setShieldsOpen(false)
+    setBookmarkOpen(false)
+    setFindOpen((open) => {
+      if (open) void window.jackfruit.tabs.stopFindInPage()
+      return false
+    })
+    setPwOffer(null)
+    inputRef.current?.blur()
+  }
 
   const mood: JackMood = useMemo(() => {
     if (!companionOpen) return 'sleep'
@@ -135,7 +280,19 @@ export function Chrome() {
   const chromeBg = kind === 'tor' ? '#1a1424' : kind === 'private' ? '#16141f' : 'var(--bark)'
 
   return (
-    <div className="relative flex h-full flex-col text-[var(--text)]" style={{ background: chromeBg }}>
+    <div
+      className="relative flex h-full flex-col overflow-hidden text-[var(--text)]"
+      style={{ background: chromeOverlay ? 'transparent' : chromeBg }}
+    >
+      {chromeOverlay ? (
+        <button
+          type="button"
+          aria-label="Dismiss menu"
+          className="fixed inset-x-0 bottom-0 top-[92px] z-40 bg-black/40"
+          onClick={dismissOverlays}
+        />
+      ) : null}
+      <div className="relative z-50 shrink-0 overflow-visible" style={{ background: chromeBg }}>
       <div
         className="flex h-10 items-end gap-1 pr-3"
         style={{
@@ -162,6 +319,10 @@ export function Chrome() {
                 key={tab.id}
                 type="button"
                 onClick={() => window.jackfruit.tabs.select(tab.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  void window.jackfruit.tabs.tabMenu(tab.id)
+                }}
                 title={isJack ? 'Opened by Jack' : tab.title}
                 className={`group mb-0 flex max-w-[200px] min-w-[96px] items-center gap-2 rounded-t-2xl px-3 py-1.5 text-left text-[12px] ${
                   tab.active
@@ -181,6 +342,8 @@ export function Chrome() {
                   />
                 )}
                 <span className="truncate">
+                  {tab.pinned ? '📌 ' : ''}
+                  {tab.muted ? '🔇 ' : ''}
                   {isJack ? '✦ ' : ''}
                   {tab.title || 'New tab'}
                 </span>
@@ -246,6 +409,18 @@ export function Chrome() {
               className="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none"
               placeholder="Search or enter address"
             />
+            <button
+              type="button"
+              title={bookmarked ? 'Edit bookmark' : 'Bookmark this page'}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (!bookmarkOpen) raiseChromeOverlay()
+                setBookmarkOpen((v) => !v)
+              }}
+              className={`text-[14px] ${bookmarked ? 'text-[var(--flesh)]' : 'text-[var(--muted)]'}`}
+            >
+              {bookmarked ? '★' : '☆'}
+            </button>
           </div>
         </form>
         <div className="relative shrink-0">
@@ -253,6 +428,7 @@ export function Chrome() {
             type="button"
             aria-label="Shields"
             onClick={() => {
+              if (!shieldsOpen) raiseChromeOverlay()
               void window.jackfruit.shields.get().then((v) => setShields(v as ShieldsView))
               setShieldsOpen((v) => !v)
             }}
@@ -267,6 +443,10 @@ export function Chrome() {
             onClose={() => setShieldsOpen(false)}
             onToggle={(enabled) => void window.jackfruit.shields.set({ enabled })}
             onMode={(mode) => void window.jackfruit.shields.set({ mode })}
+            onClearCookies={() => {
+              void window.jackfruit.privacy.clearSiteCookies()
+              setShieldsOpen(false)
+            }}
           />
         </div>
         <button
@@ -283,18 +463,240 @@ export function Chrome() {
         </button>
         {!companionOpen ? mascot : null}
       </div>
+      </div>
 
-      <div className="flex min-h-0 flex-1">
-        <div className="min-w-0 flex-1" />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className={`min-w-0 flex-1 ${agentDriving ? 'bg-[var(--flesh)] shadow-[inset_0_0_28px_rgba(200,224,74,0.55)]' : ''}`} />
         <JackDrawer
           open={companionOpen}
           width={companionWidth}
           mascot={mascot}
           mood={mood}
           onAskingChange={setAsking}
-          onWidthChange={(w) => setCompanionWidth(Math.min(560, Math.max(300, Math.round(w))))}
+          onWidthChange={(w) => setCompanionWidth(Math.min(720, Math.max(300, Math.round(w))))}
         />
       </div>
+
+      {findOpen ? (
+        <div className="absolute right-4 top-[96px] z-[90] flex items-center gap-2 rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] px-3 py-2 shadow-xl">
+          <input
+            ref={findRef}
+            value={findQuery}
+            onChange={(e) => {
+              setFindQuery(e.target.value)
+              void window.jackfruit.tabs.findInPage(e.target.value, { findNext: false })
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                void window.jackfruit.tabs.findInPage(findQuery, { findNext: true, forward: !e.shiftKey })
+              }
+              if (e.key === 'Escape') {
+                void window.jackfruit.tabs.stopFindInPage()
+                setFindOpen(false)
+              }
+            }}
+            placeholder="Find in page"
+            className="w-48 bg-transparent text-[12px] outline-none"
+          />
+          <span className="text-[10px] tabular-nums text-[var(--muted)]">{findCount}</span>
+          <button
+            type="button"
+            className="text-[12px] text-[var(--muted)]"
+            onClick={() => void window.jackfruit.tabs.findInPage(findQuery, { findNext: true, forward: false })}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="text-[12px] text-[var(--muted)]"
+            onClick={() => void window.jackfruit.tabs.findInPage(findQuery, { findNext: true, forward: true })}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            className="text-[12px] text-[var(--muted)]"
+            onClick={() => {
+              void window.jackfruit.tabs.stopFindInPage()
+              setFindOpen(false)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      {bookmarkOpen ? (
+        <div className="absolute right-20 top-[96px] z-[90] w-72 rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] p-3 shadow-xl">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--muted)]">Bookmark</div>
+          <p className="mt-1 truncate text-[12px] text-[var(--text)]">{active?.title || 'This page'}</p>
+          <input
+            value={bookmarkFolder}
+            onChange={(e) => setBookmarkFolder(e.target.value)}
+            placeholder="Folder"
+            list="jackfruit-bookmark-folders"
+            className="mt-2 w-full rounded-xl border border-[var(--line)] bg-[var(--bark)] px-2 py-1.5 text-[12px] outline-none"
+          />
+          <datalist id="jackfruit-bookmark-folders">
+            {bookmarkFolders.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+          <div className="mt-2 flex justify-end gap-2">
+            {bookmarked ? (
+              <button
+                type="button"
+                className="rounded-full px-3 py-1 text-[11px] text-[var(--muted)]"
+                onClick={() => {
+                  void window.jackfruit.bookmarks.toggle({ title: active?.title || '', url: active?.url || '' })
+                  setBookmarked(false)
+                  setBookmarkOpen(false)
+                }}
+              >
+                Remove
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="rounded-full bg-[var(--flesh)] px-3 py-1 text-[11px] font-semibold text-[var(--ink)]"
+              onClick={() => {
+                void window.jackfruit.bookmarks.add({
+                  title: active?.title || active?.url || '',
+                  url: active?.url || '',
+                  folder: bookmarkFolder
+                })
+                setBookmarked(true)
+                setBookmarkOpen(false)
+              }}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {omniboxFocused && (suggestions.bookmarks.length || suggestions.visits.length) ? (
+        <div className="absolute left-[140px] right-[180px] top-[92px] z-[90] max-h-72 overflow-y-auto rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] py-1 shadow-xl">
+          {suggestions.bookmarks.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              className="flex w-full flex-col px-3 py-2 text-left hover:bg-[var(--bark-3)]"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                void window.jackfruit.tabs.navigate(b.url)
+                setOmniboxFocused(false)
+              }}
+            >
+              <span className="text-[12px] text-[var(--text)]">★ {b.title}</span>
+              <span className="text-[10px] text-[var(--muted)]">{b.folder} · {b.url}</span>
+            </button>
+          ))}
+          {suggestions.visits.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              className="flex w-full flex-col px-3 py-2 text-left hover:bg-[var(--bark-3)]"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                void window.jackfruit.tabs.navigate(v.url)
+                setOmniboxFocused(false)
+              }}
+            >
+              <span className="text-[12px] text-[var(--text)]">{v.title}</span>
+              <span className="text-[10px] text-[var(--muted)]">{v.url}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {downloads.length ? (
+        <div className="absolute inset-x-3 bottom-3 z-40 flex flex-col gap-1">
+          {downloads.map((d) => (
+            <div
+              key={d.id}
+              className="flex items-center gap-3 rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] px-3 py-2 text-[12px]"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium">{d.filename}</div>
+                <div className="text-[10px] text-[var(--muted)]">
+                  {d.state}
+                  {d.total ? ` · ${Math.min(100, Math.round((d.received / d.total) * 100))}%` : ''}
+                </div>
+              </div>
+              {d.path ? (
+                <button
+                  type="button"
+                  className="rounded-full px-2 py-1 text-[11px] text-[var(--flesh)]"
+                  onClick={() => void window.jackfruit.downloads.show(d.path!)}
+                >
+                  Show
+                </button>
+              ) : null}
+              {d.state === 'progressing' ? (
+                <button
+                  type="button"
+                  className="rounded-full px-2 py-1 text-[11px]"
+                  onClick={() => void window.jackfruit.downloads.pause(d.id)}
+                >
+                  Pause
+                </button>
+              ) : null}
+              {d.state === 'interrupted' || d.state === 'cancelled' ? (
+                <button
+                  type="button"
+                  className="rounded-full px-2 py-1 text-[11px]"
+                  onClick={() => void window.jackfruit.downloads.retry(d.url)}
+                >
+                  Retry
+                </button>
+              ) : null}
+              <button type="button" className="text-[11px] text-[var(--muted)]" onClick={() => setDownloads((p) => p.filter((x) => x.id !== d.id))}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {pwOffer ? (
+        <div className="absolute bottom-4 left-1/2 z-[90] w-[min(420px,90%)] -translate-x-1/2 rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] p-3 shadow-xl">
+          <div className="text-[12px] font-medium">
+            {pwOffer.kind === 'fill' ? 'Fill a saved password?' : 'Save this password locally?'}
+          </div>
+          <p className="mt-0.5 text-[10px] text-[var(--muted)]">Passwords stay on this device (OS keychain).</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {pwOffer.kind === 'fill'
+              ? (pwOffer.entries || []).map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    className="rounded-full bg-[var(--flesh)] px-3 py-1 text-[11px] font-semibold text-[var(--ink)]"
+                    onClick={() => {
+                      void window.jackfruit.passwords.fill(e.id)
+                      setPwOffer(null)
+                    }}
+                  >
+                    Fill {e.username || 'account'}
+                  </button>
+                ))
+              : (
+                  <button
+                    type="button"
+                    className="rounded-full bg-[var(--flesh)] px-3 py-1 text-[11px] font-semibold text-[var(--ink)]"
+                    onClick={() => {
+                      void window.jackfruit.passwords.capture().then(() => setPwOffer(null))
+                    }}
+                  >
+                    Save password
+                  </button>
+                )}
+            <button type="button" className="rounded-full px-3 py-1 text-[11px] text-[var(--muted)]" onClick={() => setPwOffer(null)}>
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

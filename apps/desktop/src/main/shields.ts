@@ -122,7 +122,7 @@ export class ShieldsEngine {
         if (ref && !authFlow) {
           const origin = new URL(ref)
           if (origin.hostname !== dest.hostname) {
-            // Soften referrer for privacy, but never strip cookies in standard mode —
+            // Soften referrer for privacy, but never strip cookies in standard mode -
             // LinkedIn ↔ Google OAuth needs third-party cookies to complete.
             headers.Referer = `${origin.protocol}//${origin.host}/`
             if (this.aggressive && details.resourceType !== 'mainFrame' && !isAuthHost(dest.hostname)) {

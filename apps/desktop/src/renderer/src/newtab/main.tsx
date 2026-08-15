@@ -2,6 +2,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../styles.css'
 import { BrandMark } from '../chrome/BrandMark'
+import { bindTheme } from '../theme'
+
+bindTheme()
 
 function NewTab() {
   return (

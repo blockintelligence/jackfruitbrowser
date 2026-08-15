@@ -14,6 +14,19 @@
   color-scheme: dark;
 }
 
+[data-theme="light"] {
+  --bark: #f6f1e4;
+  --bark-2: #efe8d6;
+  --bark-3: #e5dcc6;
+  --flesh: #c8e04a;
+  --ink: #1a1612;
+  --text: #1a1612;
+  --muted: #5c564c;
+  --line: rgba(26, 22, 18, 0.12);
+  --glow: rgba(200, 224, 74, 0.35);
+  color-scheme: light;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -23,10 +36,25 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bark);
   color: var(--text);
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   user-select: none;
+}
+
+html[data-chrome-overlay='1'],
+html[data-chrome-overlay='1'] body,
+html[data-chrome-overlay='1'] #root {
+  background: transparent;
+}
+
+html[data-hud='1'],
+html[data-hud='1'] body,
+html[data-hud='1'] #root {
+  background: transparent;
+  overflow: hidden;
 }
 
 button,
@@ -81,6 +109,20 @@ button {
 }
 .jack-mood-speak {
   animation: jack-speak 0.7s ease-in-out infinite;
+}
+
+@keyframes jack-hud-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(200, 224, 74, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(200, 224, 74, 0);
+  }
+}
+
+.jack-hud-pulse {
+  animation: jack-hud-pulse 1.6s ease-out infinite;
 }
 
 ::-webkit-scrollbar {
