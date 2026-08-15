@@ -25,6 +25,18 @@ mac:
     - zip
   hardenedRuntime: true
   gatekeeperAssess: false
+  extendInfo:
+    CFBundleURLTypes:
+      - CFBundleURLName: Web site
+        CFBundleURLSchemes:
+          - http
+          - https
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: HTML document
+        CFBundleTypeRole: Viewer
+        LSItemContentTypes:
+          - public.html
+          - public.xhtml
 win:
   icon: build/icon.ico
   target:
