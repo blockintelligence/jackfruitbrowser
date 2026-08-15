@@ -55,7 +55,10 @@ export default defineConfig({
         input: {
           chrome: resolve(__dirname, 'src/renderer/chrome.html'),
           newtab: resolve(__dirname, 'src/renderer/newtab.html'),
-          settings: resolve(__dirname, 'src/renderer/settings.html')
+          settings: resolve(__dirname, 'src/renderer/settings.html'),
+          table: resolve(__dirname, 'src/renderer/table.html'),
+          hud: resolve(__dirname, 'src/renderer/hud.html'),
+          deck: resolve(__dirname, 'src/renderer/deck.html')
         }
       }
     }
