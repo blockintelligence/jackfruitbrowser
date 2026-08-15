@@ -49,9 +49,11 @@ export class OpenAiCompatibleProvider implements BrainProvider {
         userText:
           input.text +
           (input.attachments?.length
-            ? `\n\n[${input.attachments.length} image attachment(s) — use Cursor ACP for vision]`
+            ? `\n\n[${input.attachments.length} image attachment(s) - use Cursor ACP for vision]`
             : ''),
-        pageContext: input.pageContext,
+        pageContext:
+          (this.ctx.memoryIndex ? `Memory:\n${this.ctx.memoryIndex}\n\n` : '') + input.pageContext,
+        automationMode: input.automationMode,
         emit: (e) => this.emit(e),
         signal: this.abort.signal
       })

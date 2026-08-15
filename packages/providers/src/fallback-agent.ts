@@ -102,15 +102,17 @@ export async function runFallbackAgent(options: {
   mode: CompanionMode
   userText: string
   pageContext: string
+  automationMode?: 'permissioned' | 'complete'
   emit: (e: AcpEvent) => void
   signal: AbortSignal
 }): Promise<void> {
   const tools = options.mode === 'ask' ? undefined : TOOLS
+  const auto = options.automationMode === 'complete' ? 'Complete' : 'Permissioned'
   const messages: ChatMsg[] = [
     {
       role: 'system',
       content:
-        'You are the Jackfruit Browser companion. Use tools to operate the live tab when the mode is agent or plan.'
+        `You are the Jackfruit Browser companion. Use tools to operate the live tab when the mode is agent or plan. Automation: ${auto}. Never silent-send Connect/Message/InMail. Never type passwords or pay. Prefer extract + workspace CSV for research.`
     },
     {
       role: 'user',

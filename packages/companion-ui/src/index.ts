@@ -7,7 +7,7 @@ export { Approvals } from './Approvals'
 export { HistoryList } from './History'
 export { AskQuestionsCard } from './AskQuestions'
 export { TaskProgress } from './TaskProgress'
-export type { TaskStep } from './TaskProgress'
+export type { TaskStep, AgentTodo } from './TaskProgress'
 export { Markdown } from './Markdown'
 export type {
   CompanionProps,
@@ -19,5 +19,7 @@ export type {
   ApprovalCard,
   ConnectionState,
   JackMood,
-  HistoryItem
+  HistoryItem,
+  AutomationMode,
+  AgentTaskView
 } from './types'

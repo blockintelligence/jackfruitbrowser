@@ -9,11 +9,19 @@ export function SettingsPanel({
   settings,
   onConnect,
   onSaveSettings,
-  onCopyMcp
-}: Pick<CompanionProps, 'connection' | 'settings' | 'onConnect' | 'onSaveSettings' | 'onCopyMcp'>) {
+  onCopyMcp,
+  extraMcpServers = [],
+  onSaveMcpServers
+}: Pick<CompanionProps, 'connection' | 'settings' | 'onConnect' | 'onSaveSettings' | 'onCopyMcp'> & {
+  extraMcpServers?: Array<{ name: string; command: string; args: string[] }>
+  onSaveMcpServers?: (servers: Array<{ name: string; command: string; args: string[] }>) => void
+}) {
   const [draft, setDraft] = useState(settings)
   const [advanced, setAdvanced] = useState(false)
   const [ide, setIde] = useState(false)
+  const [cmd, setCmd] = useState('')
+  const [name, setName] = useState('gmail')
+  const [args, setArgs] = useState('')
 
   return (
     <div className="space-y-3 overflow-y-auto p-3 text-[13px]">
@@ -116,6 +124,47 @@ export function SettingsPanel({
           className="mt-3 rounded-full bg-[var(--flesh)] px-3.5 py-1.5 text-[12px] font-semibold text-[var(--ink)]"
         >
           Save settings
+        </button>
+      </section>
+
+      <section className="rounded-2xl border border-[var(--line)] bg-[var(--bark-2)] p-3.5">
+        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--muted)]">Extra MCP</div>
+        <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted)]">
+          Add your own Gmail/Calendar MCP servers. Jackfruit does not run a first-party OAuth farm.
+        </p>
+        <div className="mt-2 space-y-1">
+          {extraMcpServers.map((s) => (
+            <div key={s.name} className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="truncate">
+                {s.name} · {s.command}
+              </span>
+              <button
+                type="button"
+                className="text-[11px] text-[var(--muted)]"
+                onClick={() => onSaveMcpServers?.(extraMcpServers.filter((x) => x.name !== s.name))}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name" className={`${field} mt-2`} />
+        <input value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="Command (npx, uvx…)" className={field} />
+        <input value={args} onChange={(e) => setArgs(e.target.value)} placeholder="Args, space-separated" className={field} />
+        <button
+          type="button"
+          className="mt-2 rounded-full bg-[var(--bark-3)] px-3 py-1.5 text-[12px] ring-1 ring-[var(--line)]"
+          onClick={() => {
+            if (!cmd.trim()) return
+            onSaveMcpServers?.([
+              ...extraMcpServers,
+              { name: name.trim() || 'mcp', command: cmd.trim(), args: args.trim() ? args.trim().split(/\s+/) : [] }
+            ])
+            setCmd('')
+            setArgs('')
+          }}
+        >
+          Add MCP server
         </button>
       </section>
     </div>

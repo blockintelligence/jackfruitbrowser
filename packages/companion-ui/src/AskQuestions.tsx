@@ -36,6 +36,20 @@ export function AskQuestionsCard({
     [questions, selected]
   )
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const n = Number(e.key)
+      if (n >= 1 && n <= 9) {
+        const q = questions[0]
+        const opt = q?.options[n - 1]
+        if (q && opt) toggle(q, opt.id)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [questions])
+
   const toggle = (question: AskQuestionItem, optionId: string): void => {
     setSelected((prev) => {
       const cur = prev[question.id] || []
@@ -69,7 +83,7 @@ export function AskQuestionsCard({
               <p className="mt-1 text-[10px] text-[var(--muted)]">Select all that apply</p>
             ) : null}
             <div className="mt-2 space-y-1.5">
-              {q.options.map((o) => {
+              {q.options.map((o, oi) => {
                 const on = (selected[q.id] || []).includes(o.id)
                 return (
                   <button
@@ -82,6 +96,9 @@ export function AskQuestionsCard({
                         : 'bg-[var(--bark)] text-[var(--text)] ring-1 ring-[var(--line)] hover:ring-[var(--flesh)]/30'
                     }`}
                   >
+                    <span className="mt-0.5 w-4 shrink-0 text-center text-[10px] font-bold text-[var(--muted)]">
+                      {oi + 1}
+                    </span>
                     <span
                       className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center border ${
                         q.allowMultiple ? 'rounded-md' : 'rounded-full'
@@ -128,7 +145,7 @@ export function AskQuestionsCard({
           }
           className="rounded-full bg-[var(--flesh)] px-4 py-1.5 text-[12px] font-semibold text-[var(--ink)] disabled:opacity-40"
         >
-          Continue
+          Continue · Submit {questions.length}
         </button>
       </div>
     </div>

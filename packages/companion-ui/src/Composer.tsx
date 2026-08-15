@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode
 } from 'react'
-import type { CompanionMode, QueueItem, SendPayload } from './types'
+import type { AutomationMode, CompanionMode, QueueItem, SendPayload } from './types'
 
 export interface SkillItem {
   id: string
@@ -32,9 +32,14 @@ export const CURSOR_MODELS = [
 ] as const
 
 const MODES: Array<{ id: CompanionMode; label: string; tip: string }> = [
-  { id: 'ask', label: 'Ask', tip: 'Answers only — no browser actions' },
+  { id: 'ask', label: 'Ask', tip: 'Answers only - no browser actions' },
   { id: 'plan', label: 'Plan', tip: 'Propose steps, then confirm' },
   { id: 'agent', label: 'Agent', tip: 'Drive the browser for you' }
+]
+
+const AUTO_MODES: Array<{ id: AutomationMode; label: string; tip: string }> = [
+  { id: 'permissioned', label: 'Permissioned', tip: 'Ask before risky clicks, sends, and payments' },
+  { id: 'complete', label: 'Complete', tip: 'Drive the tab; still never silent-send or pay' }
 ]
 
 type DraftAttachment = {
@@ -72,11 +77,13 @@ export function Composer({
   skills,
   queue = [],
   draftText,
+  automationMode = 'permissioned',
   onDraftConsumed,
   onSend,
   onCancel,
   onMode,
   onModel,
+  onAutomationMode,
   onRunSkill,
   onSaveSkill,
   onDeleteSkill,
@@ -90,11 +97,13 @@ export function Composer({
   skills: SkillItem[]
   queue?: QueueItem[]
   draftText?: string | null
+  automationMode?: AutomationMode
   onDraftConsumed?: () => void
   onSend: (payload: SendPayload) => void
   onCancel: () => void
   onMode: (mode: CompanionMode) => void
   onModel: (model: string) => void
+  onAutomationMode?: (mode: AutomationMode) => void
   onRunSkill: (skill: SkillItem) => void
   onSaveSkill: (skill: SkillItem) => void
   onDeleteSkill: (id: string) => void
@@ -107,10 +116,14 @@ export function Composer({
   const [modeOpen, setModeOpen] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
+  const [autoOpen, setAutoOpen] = useState(false)
   const [adding, setAdding] = useState(false)
   const [draftName, setDraftName] = useState('')
   const [draftPrompt, setDraftPrompt] = useState('')
   const [dragging, setDragging] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [voiceNote, setVoiceNote] = useState('')
+  const recRef = useRef<{ stop: () => void } | null>(null)
   const root = useRef<HTMLFormElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
@@ -121,6 +134,7 @@ export function Composer({
         setModeOpen(false)
         setModelOpen(false)
         setSkillsOpen(false)
+        setAutoOpen(false)
         setAdding(false)
       }
     }
@@ -152,6 +166,7 @@ export function Composer({
     if (!text && !attachments.length) return
     onSend({
       text,
+      automationMode: mode === 'agent' ? automationMode : undefined,
       attachments: attachments.map((a) => ({
         mimeType: a.mimeType,
         name: a.name,
@@ -282,8 +297,22 @@ export function Composer({
             setModeOpen((v) => !v)
             setModelOpen(false)
             setSkillsOpen(false)
+            setAutoOpen(false)
           }}
         />
+        {mode === 'agent' ? (
+          <MenuButton
+            open={autoOpen}
+            label={automationMode === 'complete' ? 'Complete' : 'Permissioned'}
+            title="Automation mode for this run"
+            onToggle={() => {
+              setAutoOpen((v) => !v)
+              setModeOpen(false)
+              setModelOpen(false)
+              setSkillsOpen(false)
+            }}
+          />
+        ) : null}
         <MenuButton
           open={modelOpen}
           label={modelMeta.label}
@@ -292,6 +321,7 @@ export function Composer({
             setModelOpen((v) => !v)
             setModeOpen(false)
             setSkillsOpen(false)
+            setAutoOpen(false)
           }}
         />
         <MenuButton
@@ -302,6 +332,7 @@ export function Composer({
             setSkillsOpen((v) => !v)
             setModeOpen(false)
             setModelOpen(false)
+            setAutoOpen(false)
             setAdding(false)
           }}
         />
@@ -318,6 +349,23 @@ export function Composer({
               onClick={() => {
                 onMode(m.id)
                 setModeOpen(false)
+              }}
+            />
+          ))}
+        </Dropdown>
+      ) : null}
+
+      {autoOpen && mode === 'agent' ? (
+        <Dropdown>
+          {AUTO_MODES.map((m) => (
+            <DropdownItem
+              key={m.id}
+              active={automationMode === m.id}
+              label={m.label}
+              hint={m.tip}
+              onClick={() => {
+                onAutomationMode?.(m.id)
+                setAutoOpen(false)
               }}
             />
           ))}
@@ -495,6 +543,67 @@ export function Composer({
             >
               ＋ Image
             </button>
+            <button
+              type="button"
+              title={listening ? 'Stop listening' : 'Voice input'}
+              onClick={() => {
+                const w = window as unknown as {
+                  SpeechRecognition?: new () => {
+                    continuous: boolean
+                    interimResults: boolean
+                    start: () => void
+                    stop: () => void
+                    onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null
+                    onend: (() => void) | null
+                    onerror: (() => void) | null
+                  }
+                  webkitSpeechRecognition?: new () => {
+                    continuous: boolean
+                    interimResults: boolean
+                    start: () => void
+                    stop: () => void
+                    onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null
+                    onend: (() => void) | null
+                    onerror: (() => void) | null
+                  }
+                }
+                const SR = w.SpeechRecognition || w.webkitSpeechRecognition
+                if (!SR) {
+                  setVoiceNote('Voice needs Web Speech on this device.')
+                  return
+                }
+                if (listening) {
+                  recRef.current?.stop()
+                  setListening(false)
+                  return
+                }
+                const rec = new SR()
+                rec.continuous = false
+                rec.interimResults = true
+                rec.onresult = (ev) => {
+                  const text = Array.from(ev.results)
+                    .map((r) => r[0].transcript)
+                    .join(' ')
+                  setValue((v) => (v ? `${v} ${text}` : text).trim())
+                }
+                rec.onend = () => setListening(false)
+                rec.onerror = () => {
+                  setListening(false)
+                  setVoiceNote('Mic unavailable')
+                }
+                recRef.current = rec
+                rec.start()
+                setListening(true)
+                setVoiceNote('')
+              }}
+              className={`rounded-full px-2.5 py-1.5 text-[12px] ring-1 ${
+                listening
+                  ? 'text-[var(--ink)] bg-[var(--flesh)] ring-[var(--flesh)]'
+                  : 'text-[var(--muted)] ring-[var(--line)] hover:text-[var(--text)]'
+              }`}
+            >
+              {listening ? 'Listening…' : 'Mic'}
+            </button>
           </div>
           <div className="flex items-center gap-1.5">
             {busy ? (
@@ -516,6 +625,7 @@ export function Composer({
           </div>
         </div>
       </div>
+      {voiceNote ? <p className="px-1 text-[10px] text-[var(--muted)]">{voiceNote}</p> : null}
       {dragging ? (
         <div className="pointer-events-none absolute inset-x-3 bottom-3 top-auto flex h-24 items-center justify-center rounded-[18px] border border-dashed border-[var(--flesh)]/60 bg-[var(--bark)]/80 text-[12px] font-medium text-[var(--flesh)]">
           Drop images to attach

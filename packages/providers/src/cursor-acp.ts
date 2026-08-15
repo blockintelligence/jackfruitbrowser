@@ -29,20 +29,31 @@ export class CursorAcpProvider implements BrainProvider {
       ...(this.settings.acpArgs ?? []),
       ...(model ? ['--model', model] : [])
     ]
+    const extra = (this.ctx.extraMcpServers || [])
+      .filter((s) => s.command?.trim())
+      .map((s) => ({
+        name: s.name || 'mcp',
+        command: s.command,
+        args: s.args || [],
+        env: s.env || []
+      }))
     this.host = new AcpHost({
       binary,
       cwd: this.ctx.cwd,
       extraArgs,
-      mcpServers: this.ctx.mcpStdio
-        ? [
-            {
-              name: 'jackfruit-browser',
-              command: this.ctx.mcpStdio.command,
-              args: this.ctx.mcpStdio.args,
-              env: this.ctx.mcpStdio.env
-            }
-          ]
-        : []
+      mcpServers: [
+        ...(this.ctx.mcpStdio
+          ? [
+              {
+                name: 'jackfruit-browser',
+                command: this.ctx.mcpStdio.command,
+                args: this.ctx.mcpStdio.args,
+                env: this.ctx.mcpStdio.env
+              }
+            ]
+          : []),
+        ...extra
+      ]
     })
     this.host.on('event', (e: AcpEvent) => this.emit(e))
     await this.host.start()
@@ -60,18 +71,31 @@ export class CursorAcpProvider implements BrainProvider {
   async prompt(input: BrainPrompt): Promise<void> {
     if (!this.host) await this.connect()
     await this.host!.setMode(input.mode)
+    const auto = input.automationMode === 'complete' ? 'complete' : 'permissioned'
+    const autoRules =
+      input.mode !== 'agent'
+        ? ''
+        : auto === 'permissioned'
+          ? 'Automation: Permissioned. Prefer snapshot, extract, scroll, and workspace CSV drafts over clicks. Never click Connect, Follow, Message, InMail, or Send without requestApproval. Never type passwords or pay. Research tasks end in a workspace CSV + table.'
+          : 'Automation: Complete. You may auto read, scroll, click filters, and extract. Still never click Connect / Follow / Message / InMail / Send without requestApproval. Never auto-pay, never type passwords. If a captcha or login wall appears, stop and tell the user to take over. Pace yourself on social sites. Research ends in a workspace CSV + table tab.'
     const system = [
       `You are the Jackfruit Browser companion. You see the user's live desktop browser tab.`,
       `Mode: ${input.mode}.`,
       input.mode === 'ask'
         ? 'Answer using the page context. Do not call browser tools unless necessary.'
         : input.mode === 'plan'
-          ? 'Make a plan. Prefer read-only tools (snapshot, extract). When the user must choose, use ask_question with selectable options — never dump multiple-choice questions as plain chat text.'
+          ? 'Make a plan. Prefer read-only tools (snapshot, extract). When the user must choose, use ask_question with selectable options - never dump multiple-choice questions as plain chat text.'
           : 'You may use Jackfruit MCP browser_* tools to act on the live tab. Confirm destructive actions. When you need a decision, use ask_question with clear selectable options instead of writing the question into the chat transcript.',
+      autoRules,
+      'After clicks on heavy SPAs, call browser_wait kind=idle. If a snapshot looks empty (virtualized list), scroll and snapshot again.',
+      'Memory files (short index - use memory_read for more):',
+      this.ctx.memoryIndex || '(none)',
       '',
       'Page context:',
       input.pageContext
-    ].join('\n')
+    ]
+      .filter(Boolean)
+      .join('\n')
 
     const blocks: AcpContentBlock[] = [{ type: 'text', text: system }]
     const attachments = input.attachments || []

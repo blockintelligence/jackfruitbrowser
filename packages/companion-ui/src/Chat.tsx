@@ -3,10 +3,10 @@ import { Markdown } from './Markdown'
 import type { ChatMessage, CompanionMode } from './types'
 
 const SUGGESTIONS = [
-  { id: 'summarize' as const, label: 'Summarize', hint: 'A short briefing' },
-  { id: 'extract' as const, label: 'Extract', hint: 'Names, links, data' },
-  { id: 'translate' as const, label: 'Translate', hint: 'Into plain English' },
-  { id: 'explain' as const, label: 'Explain', hint: 'No jargon' }
+  { id: 'briefing' as const, label: 'Weekly briefing', hint: 'What changed' },
+  { id: 'extract-sheet' as const, label: 'Extract to sheet', hint: 'CSV + table' },
+  { id: 'jd-screen' as const, label: 'Screen vs JD', hint: 'Fit / gaps' },
+  { id: 'page-watch' as const, label: 'Watch this page', hint: 'Alert on change' }
 ]
 
 export function ChatTranscript({
@@ -120,13 +120,13 @@ export function ChatTranscript({
             onOpenUrl={onOpenUrl}
           />
           {m.role === 'user' && m.status === 'queued' ? (
-            <div className="mt-1.5 text-[10px] font-medium uppercase tracking-wide text-[var(--ink)]/55">Queued</div>
+            <div className="mt-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--ink)]/60">Queued</div>
           ) : null}
           {m.role === 'user' && m.status !== 'queued' && onEditUser ? (
             <button
               type="button"
               onClick={() => onEditUser(m.content)}
-              className="mt-1.5 text-[10px] font-medium text-[var(--ink)]/50 underline-offset-2 hover:underline"
+              className="mt-1.5 text-[10px] font-semibold text-[var(--ink)]/70 underline-offset-2 hover:text-[var(--ink)] hover:underline"
             >
               Edit & resend
             </button>

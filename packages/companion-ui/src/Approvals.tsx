@@ -9,7 +9,7 @@ export function Approvals({
 }) {
   if (!approvals.length) return null
   return (
-    <div className="space-y-2 px-3 pb-2">
+    <div className="min-h-0 max-h-[40vh] shrink-0 space-y-2 overflow-y-auto px-3 pb-2 [overscroll-behavior:contain]">
       {approvals.map((a) => (
         <div key={a.id} className="rounded-2xl border border-[var(--flesh)]/30 bg-[var(--bark-2)] p-3.5">
           <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--flesh)]">

@@ -1,6 +1,8 @@
 import type { AcpEvent, CompanionMode } from '@jackfruit/acp-host'
 import type { BrowserBackend } from '@jackfruit/mcp-server'
 
+export type AutomationMode = 'permissioned' | 'complete'
+
 export interface BrainSettings {
   kind: 'cursor-acp' | 'openai-compatible'
   acpBinary?: string
@@ -25,6 +27,7 @@ export interface BrainPrompt {
   mode: CompanionMode
   pageContext: string
   attachments?: BrainAttachment[]
+  automationMode?: AutomationMode
 }
 
 export type BrainListener = (event: AcpEvent) => void
@@ -50,4 +53,11 @@ export interface BrainFactoryContext {
     args: string[]
     env: Array<{ name: string; value: string }>
   }
+  extraMcpServers?: Array<{
+    name: string
+    command: string
+    args: string[]
+    env?: Array<{ name: string; value: string }>
+  }>
+  memoryIndex?: string
 }

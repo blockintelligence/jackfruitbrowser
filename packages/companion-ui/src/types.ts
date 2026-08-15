@@ -1,10 +1,24 @@
 import type { ReactNode } from 'react'
 import type { SkillItem } from './Composer'
-import type { TaskStep } from './TaskProgress'
+import type { AgentTodo, TaskStep } from './TaskProgress'
 
-export type { TaskStep } from './TaskProgress'
+export type { TaskStep, AgentTodo } from './TaskProgress'
 export type CompanionMode = 'ask' | 'plan' | 'agent'
 export type JackMood = 'idle' | 'listen' | 'think' | 'speak' | 'ask' | 'sleep'
+export type AutomationMode = 'permissioned' | 'complete'
+
+export interface AgentTaskView {
+  id: string
+  title: string
+  host: string
+  mode: AutomationMode
+  status: 'running' | 'paused' | 'done' | 'error'
+  done: number
+  total: number
+  currentStep: string
+  artifactPath?: string
+  nextGated?: string
+}
 
 export interface MessageAttachment {
   id: string
@@ -37,6 +51,7 @@ export interface SendPayload {
     name?: string
     dataUrl: string
   }>
+  automationMode?: AutomationMode
 }
 
 export interface ApprovalCard {
@@ -99,9 +114,18 @@ export interface CompanionProps {
   history: HistoryItem[]
   queue?: QueueItem[]
   taskSteps?: TaskStep[]
+  todos?: AgentTodo[]
+  taskTitle?: string
   conversationId?: string
   pageUrl: string
   pageTitle: string
+  workspaceFiles?: Array<{ path: string; name: string }>
+  companions?: Array<{ id: string; name: string }>
+  activeCompanionId?: string
+  meetingActive?: boolean
+  extraMcpServers?: Array<{ name: string; command: string; args: string[] }>
+  automationMode?: AutomationMode
+  agentTask?: AgentTaskView
   onSend: (payload: SendPayload) => void
   onCancel: () => void
   onMode: (mode: CompanionMode) => void
@@ -122,4 +146,11 @@ export interface CompanionProps {
   onQueueClear?: () => void
   onQueueRemove?: (id: string) => void
   onQueueMove?: (id: string, direction: 'up' | 'down') => void
+  onSwitchCompanion?: (id: string) => void
+  onCreateCompanion?: (name: string) => void
+  onOpenWorkspaceFile?: (path: string) => void
+  onSaveMcpServers?: (servers: Array<{ name: string; command: string; args: string[] }>) => void
+  onStartMeeting?: () => void
+  onStopMeeting?: (payload: { transcript: string; startedAt: number; title?: string; audioBase64?: string }) => void
+  onAutomationMode?: (mode: AutomationMode) => void
 }

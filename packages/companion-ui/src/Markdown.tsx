@@ -180,8 +180,8 @@ export function Markdown({
     <div
       className={
         tone === 'user'
-          ? 'select-text space-y-2 break-words text-[13px] leading-[1.55] [overflow-wrap:anywhere]'
-          : 'prose-jack select-text space-y-2.5 break-words text-[13px] leading-[1.65] [overflow-wrap:anywhere]'
+          ? 'select-text space-y-2 break-words text-[13px] leading-[1.55] text-[var(--ink)] [overflow-wrap:anywhere]'
+          : 'prose-jack select-text space-y-2.5 break-words text-[13px] leading-[1.65] text-[var(--text)] [overflow-wrap:anywhere]'
       }
     >
       {blocks.map((block, i) => (
@@ -200,21 +200,26 @@ function RenderBlock({
   onOpenUrl?: (url: string) => void
   tone: Tone
 }) {
+  const onFlesh = tone === 'user'
+  const fg = onFlesh ? 'text-[var(--ink)]' : 'text-[var(--text)]'
+  const marker = onFlesh ? 'marker:text-[var(--ink)]/55' : 'marker:text-[var(--flesh)]'
+  const olMarker = onFlesh ? 'marker:text-[var(--ink)]/55' : 'marker:text-[var(--muted)]'
+
   switch (block.kind) {
     case 'heading': {
       const cls =
         block.level <= 1
-          ? 'text-[15px] font-semibold tracking-tight text-[var(--text)]'
+          ? `text-[15px] font-semibold tracking-tight ${fg}`
           : block.level === 2
-            ? 'mt-1 text-[14px] font-semibold tracking-tight text-[var(--text)]'
-            : 'mt-0.5 text-[13px] font-semibold text-[var(--text)]'
+            ? `mt-1 text-[14px] font-semibold tracking-tight ${fg}`
+            : `mt-0.5 text-[13px] font-semibold ${fg}`
       return <div className={cls}>{inline(block.text, onOpenUrl, tone)}</div>
     }
     case 'ul':
       return (
-        <ul className="my-0.5 list-disc space-y-1.5 pl-[1.15rem] marker:text-[var(--flesh)]">
+        <ul className={`my-0.5 list-disc space-y-1.5 pl-[1.15rem] ${marker}`}>
           {block.items.map((item, i) => (
-            <li key={i} className="pl-0.5 text-[var(--text)]">
+            <li key={i} className={`pl-0.5 ${fg}`}>
               {inline(item, onOpenUrl, tone)}
             </li>
           ))}
@@ -222,9 +227,9 @@ function RenderBlock({
       )
     case 'ol':
       return (
-        <ol className="my-0.5 list-decimal space-y-1.5 pl-[1.15rem] marker:text-[var(--muted)]">
+        <ol className={`my-0.5 list-decimal space-y-1.5 pl-[1.15rem] ${olMarker}`}>
           {block.items.map((item, i) => (
-            <li key={i} className="pl-0.5 text-[var(--text)]">
+            <li key={i} className={`pl-0.5 ${fg}`}>
               {inline(item, onOpenUrl, tone)}
             </li>
           ))}
@@ -232,20 +237,38 @@ function RenderBlock({
       )
     case 'code':
       return (
-        <pre className="overflow-x-auto rounded-xl bg-[var(--bark)]/80 px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--flesh)] ring-1 ring-[var(--line)]">
+        <pre
+          className={
+            onFlesh
+              ? 'overflow-x-auto rounded-xl bg-[var(--ink)]/10 px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--ink)] ring-1 ring-[var(--ink)]/15'
+              : 'overflow-x-auto rounded-xl bg-[var(--bark)]/80 px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--flesh)] ring-1 ring-[var(--line)]'
+          }
+        >
           {block.text}
         </pre>
       )
     case 'quote':
       return (
-        <blockquote className="border-l-2 border-[var(--flesh)]/50 pl-3 text-[12.5px] text-[var(--muted)]">
+        <blockquote
+          className={
+            onFlesh
+              ? 'border-l-2 border-[var(--ink)]/35 pl-3 text-[12.5px] text-[var(--ink)]/75'
+              : 'border-l-2 border-[var(--flesh)]/50 pl-3 text-[12.5px] text-[var(--muted)]'
+          }
+        >
           {inline(block.text, onOpenUrl, tone)}
         </blockquote>
       )
     case 'hr':
-      return <hr className="my-2 border-0 border-t border-[var(--line)]" />
+      return (
+        <hr
+          className={
+            onFlesh ? 'my-2 border-0 border-t border-[var(--ink)]/20' : 'my-2 border-0 border-t border-[var(--line)]'
+          }
+        />
+      )
     case 'p':
-      return <p className="m-0 text-[var(--text)]">{inline(block.text, onOpenUrl, tone)}</p>
+      return <p className={`m-0 ${fg}`}>{inline(block.text, onOpenUrl, tone)}</p>
   }
 }
 
@@ -266,7 +289,7 @@ function inline(text: string, onOpenUrl: ((url: string) => void) | undefined, to
           key={key++}
           className={
             tone === 'user'
-              ? 'rounded-md bg-[var(--ink)]/10 px-1 py-0.5 font-mono text-[11px]'
+              ? 'rounded-md bg-[var(--ink)]/12 px-1 py-0.5 font-mono text-[11px] text-[var(--ink)]'
               : 'rounded-md bg-[var(--bark)] px-1 py-0.5 font-mono text-[11px] text-[var(--flesh)]'
           }
         >
