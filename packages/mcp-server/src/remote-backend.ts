@@ -33,8 +33,21 @@ export function createRemoteBackend(url: string, token: string): BrowserBackend 
     scroll: (direction: ScrollDirection, amount, ref) => call('scroll', { direction, amount, ref }),
     extract: (instruction) => call('extract', { instruction }),
     screenshot: () => call('screenshot'),
-    waitFor: (kind, timeoutMs) => call('waitFor', { kind, timeoutMs }),
+    waitFor: (kind, timeoutMs, selector) => call('waitFor', { kind, timeoutMs, selector }),
     getPageContext: () => call('getPageContext'),
-    requestApproval: async () => true
+    requestApproval: async () => true,
+    workspaceList: () => call('workspaceList'),
+    workspaceRead: (path) => call('workspaceRead', { path }),
+    workspaceWrite: (path, content) => call('workspaceWrite', { path, content }),
+    extractToFile: (format, filename) => call('extractToFile', { format, filename }),
+    extractTable: () => call('extractTable'),
+    memoryRead: (path) => call('memoryRead', { path }),
+    memoryWrite: (path, content) => call('memoryWrite', { path, content }),
+    memorySearch: (query) => call('memorySearch', { query }),
+    webSearch: (query) => call('webSearch', { query }),
+    watchPage: (url, name) => call('watchPage', { url, name }),
+    spawnSubagent: (prompt, title) => call('spawnSubagent', { prompt, title }),
+    mergeCsv: () => call('mergeCsv'),
+    openDeck: (path) => call('openDeck', { path })
   }
 }
