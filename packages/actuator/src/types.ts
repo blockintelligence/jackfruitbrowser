@@ -7,6 +7,8 @@ export interface TabInfo {
   canGoBack: boolean
   canGoForward: boolean
   agentGroup?: string
+  pinned?: boolean
+  muted?: boolean
 }
 
 export interface SnapshotNode {
@@ -39,6 +41,7 @@ export interface CdpDriver {
 
 export interface ClickOptions {
   button?: 'left' | 'right' | 'middle'
+  highlight?: boolean
 }
 
 export interface TypeOptions {

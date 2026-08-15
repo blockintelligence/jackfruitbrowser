@@ -1,4 +1,5 @@
 import { isDestructiveName, isFileInputRole } from './destructive.js'
+import { hideHighlight, highlightNode } from './highlight.js'
 import { snapshot } from './snapshot.js'
 import type { CdpDriver, ClickOptions, ScrollDirection, TypeOptions } from './types.js'
 
@@ -64,11 +65,15 @@ export async function click(
   ref: string,
   options: ClickOptions = {}
 ): Promise<{ message: string; destructive: boolean; fileInput: boolean }> {
-  const node = await resolveRef(driver, ref)
+  const node = await resolveRefWithRetry(driver, ref)
   const destructive = isDestructiveName(node.name, node.role)
   const fileInput = isFileInputRole(node.role, node.name)
   const { x, y } = await getCenter(driver, node.backendNodeId)
+  if (options.highlight !== false) {
+    await highlightNode(driver, node.backendNodeId)
+  }
   await clickAt(driver, x, y, options.button)
+  await hideHighlight(driver)
   return {
     message: `Clicked ${node.role} ${JSON.stringify(node.name)} (${ref})`,
     destructive,
@@ -89,9 +94,11 @@ export async function typeText(
   text: string,
   options: TypeOptions = {}
 ): Promise<{ message: string; destructive: boolean }> {
-  const node = await resolveRef(driver, ref)
+  const node = await resolveRefWithRetry(driver, ref)
   const { x, y } = await getCenter(driver, node.backendNodeId)
+  await highlightNode(driver, node.backendNodeId)
   await clickAt(driver, x, y)
+  await hideHighlight(driver)
 
   await driver.executeJavaScript(
     `(() => { const el = document.activeElement; if (el && 'value' in el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); } })()`,
@@ -174,6 +181,20 @@ export async function scroll(
     deltaY
   })
   return `Scrolled ${direction}`
+}
+
+async function resolveRefWithRetry(driver: CdpDriver, ref: string) {
+  try {
+    return await resolveRef(driver, ref)
+  } catch (err) {
+    await scroll(driver, 'down', 480).catch(() => undefined)
+    await new Promise((r) => setTimeout(r, 280))
+    try {
+      return await resolveRef(driver, ref)
+    } catch {
+      throw err
+    }
+  }
 }
 
 export async function waitForLoad(driver: CdpDriver, timeoutMs = 15_000): Promise<string> {
